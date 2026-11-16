@@ -13,23 +13,23 @@ func TestGenerateAssetPattern(t *testing.T) {
 	}{
 		{
 			asset: "eza_x86_64-unknown-linux-gnu.tar.gz",
-			want:  `^eza_{arch}-unknown-linux-gnu\.tar\.gz$`,
+			want:  `^eza_{arch}-unknown-{os}-gnu\.tar\.gz$`,
 		},
 		{
 			asset: "caddy_2.11.9_linux_amd64.tar.gz",
-			want:  `^caddy_.*_linux_{arch}\.tar\.gz$`,
+			want:  `^caddy_.*_{os}_{arch}\.tar\.gz$`,
 		},
 		{
 			asset: "posh-linux-amd64",
-			want:  `^posh-linux-{arch}$`,
+			want:  `^posh-{os}-{arch}$`,
 		},
 		{
 			asset: "ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz",
-			want:  `^ripgrep-.*-{arch}-unknown-linux-musl\.tar\.gz$`,
+			want:  `^ripgrep-.*-{arch}-unknown-{os}-musl\.tar\.gz$`,
 		},
 		{
 			asset: "gh_2.103.3_linux_amd64.tar.gz",
-			want:  `^gh_.*_linux_{arch}\.tar\.gz$`,
+			want:  `^gh_.*_{os}_{arch}\.tar\.gz$`,
 		},
 	}
 

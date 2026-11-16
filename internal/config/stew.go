@@ -70,8 +70,9 @@ func FindStewLockFile(customPath string) (string, string, error) {
 }
 
 var (
-	versionRegex = regexp.MustCompile(`v?[0-9]+(\.[0-9]+)+(-[a-zA-Z0-9.]+)?`)
+	versionRegex = regexp.MustCompile(`v?[0-9]+(\.[0-9]+)+`)
 	archRegex    = regexp.MustCompile(`(x86_64|amd64|aarch64|arm64)`)
+	osRegex      = regexp.MustCompile(`(linux|Linux)`)
 )
 
 // GenerateAssetPattern creates a portable Go regex for an asset filename.
@@ -79,23 +80,29 @@ func GenerateAssetPattern(assetName string) string {
 	// 1. Mark architecture
 	pat := archRegex.ReplaceAllString(assetName, "___GHUP_ARCH___")
 
-	// 2. Mark version numbers
+	// 2. Mark OS (linux/Linux)
+	pat = osRegex.ReplaceAllString(pat, "___GHUP_OS___")
+
+	// 3. Mark version numbers
 	pat = versionRegex.ReplaceAllString(pat, "___GHUP_VER___")
 
-	// 3. Escape regex special characters safely
+	// 4. Escape regex special characters safely
 	pat = regexp.QuoteMeta(pat)
 
-	// 4. Restore architecture placeholder
+	// 5. Restore architecture placeholder
 	pat = strings.ReplaceAll(pat, "___GHUP_ARCH___", "{arch}")
 
-	// 5. Restore version wildcard
+	// 6. Restore OS placeholder
+	pat = strings.ReplaceAll(pat, "___GHUP_OS___", "{os}")
+
+	// 7. Restore version wildcard
 	pat = strings.ReplaceAll(pat, "___GHUP_VER___", ".*")
 
-	// 6. Collapse multiple .* into a single .*
+	// 8. Collapse multiple .* into a single .*
 	multiDots := regexp.MustCompile(`(\.\*)+`)
 	pat = multiDots.ReplaceAllString(pat, ".*")
 
-	// 7. Anchor
+	// 9. Anchor
 	if !strings.HasPrefix(pat, "^") {
 		pat = "^" + pat
 	}

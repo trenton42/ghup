@@ -158,7 +158,7 @@ func ExpandPattern(pattern, targetOS, targetArch string) string {
 	var osExpansion string
 	switch targetOS {
 	case "linux":
-		osExpansion = `(?:linux)`
+		osExpansion = `(?:linux|Linux)`
 	default:
 		osExpansion = regexp.QuoteMeta(targetOS)
 	}

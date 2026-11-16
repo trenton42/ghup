@@ -192,12 +192,12 @@ func TestExpandPattern(t *testing.T) {
 	pattern := `^tool-{os}-{arch}$`
 
 	amd64Exp := ExpandPattern(pattern, "linux", "amd64")
-	if amd64Exp != `^tool-(?:linux)-(?:amd64|x86_64)$` {
+	if amd64Exp != `^tool-(?:linux|Linux)-(?:amd64|x86_64)$` {
 		t.Errorf("unexpected amd64 expansion: %s", amd64Exp)
 	}
 
 	arm64Exp := ExpandPattern(pattern, "linux", "arm64")
-	if arm64Exp != `^tool-(?:linux)-(?:arm64|aarch64)$` {
+	if arm64Exp != `^tool-(?:linux|Linux)-(?:arm64|aarch64)$` {
 		t.Errorf("unexpected arm64 expansion: %s", arm64Exp)
 	}
 }
