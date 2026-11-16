@@ -491,10 +491,12 @@ func (m *MatchCmd) Run(g *Globals) error {
 				status = g.UI.Dim("[     ]")
 			}
 		}
-		isArchive := github.IsArchiveOrPackage(asset.Name)
+		isPackage := github.IsPackage(asset.Name)
 		archiveNote := ""
-		if isArchive {
-			archiveNote = g.UI.Yellow(" (archive/package, disallowed)")
+		if isPackage {
+			archiveNote = g.UI.Yellow(" (package format, disallowed)")
+		} else if github.IsArchive(asset.Name) {
+			archiveNote = g.UI.Dim(" (archive)")
 		}
 
 		fmt.Fprintf(g.UI.Out, "%s %-45s %8.2f MB%s\n",
@@ -552,9 +554,9 @@ func (a *AddCmd) Run(g *Globals) error {
 
 	pattern := a.Pattern
 	if pattern == "" {
-		// Try finding a suitable Linux binary asset
+		// Try finding a suitable Linux binary or archive asset
 		for _, asset := range res.Release.Assets {
-			if !github.IsArchiveOrPackage(asset.Name) && strings.Contains(asset.Name, "linux") {
+			if !github.IsPackage(asset.Name) && strings.Contains(strings.ToLower(asset.Name), "linux") {
 				pattern = fmt.Sprintf("^%s$", asset.Name)
 				break
 			}
