@@ -1,0 +1,42 @@
+# ghup configuration example
+# Default location: ~/.config/ghup/config.yaml
+# Override with --config / -c or GHUP_CONFIG environment variable.
+
+defaults:
+  install_dir: ~/.local/bin          # Where binaries land (must be user-writable, default: ~/.local/bin)
+  state_file: ~/.local/state/ghup/state.json # State & update cache file (default: ~/.local/state/ghup/state.json)
+  token_env: GITHUB_TOKEN            # Environment variable containing GitHub token for higher rate limits (default: GITHUB_TOKEN)
+  prereleases: false                 # Include prereleases by default (default: false)
+  keep_backup: true                  # Keep previous binary as <name>.bak upon upgrade (default: true)
+
+apps:
+  # Minimal example: raw Linux binary
+  - name: yq
+    repo: mikefarah/yq
+    asset_pattern: 'yq_linux_{arch}$'
+    install_as: yq
+
+  # Comprehensive example: getsops/sops with checksums and hooks
+  - name: sops
+    repo: getsops/sops
+    asset_pattern: 'sops-v.*\.linux\.{arch}$'
+    install_as: sops
+    install_dir: ~/.local/bin        # Optional per-app override
+    verify_elf: true                 # Default true; verifies ELF magic and host architecture (false for scripts)
+    pin: ""                          # Optional: stay on an exact release tag (e.g. "v3.9.0")
+    prereleases: false               # Optional: override default prerelease behavior
+    checksum_pattern: 'checksums\.txt$' # Optional regex for checksum file (sha256 format)
+    pre_update:
+      - echo "Preparing to update $GHUP_NAME to $GHUP_NEW_VERSION..."
+      # e.g.: systemctl --user stop myservice
+    post_update:
+      - echo "Successfully installed $GHUP_NAME $GHUP_NEW_VERSION to $GHUP_BINARY_PATH"
+      # e.g.: systemctl --user start myservice
+    hook_timeout: 60s                # Timeout for each hook command (default: 60s)
+    rollback_on_post_failure: true   # If post_update fails, restore the .bak binary (default: false)
+
+  # Self-updating ghup configuration
+  - name: ghup
+    repo: yourusername/ghup
+    asset_pattern: '^ghup-linux-{arch}$'
+    install_as: ghup

@@ -1,0 +1,610 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/alecthomas/kong"
+	"ghup/internal/config"
+	"ghup/internal/github"
+	"ghup/internal/install"
+	"ghup/internal/state"
+)
+
+type ConfigError struct {
+	err error
+}
+
+func (e ConfigError) Error() string {
+	return e.err.Error()
+}
+
+func (e ConfigError) Unwrap() error {
+	return e.err
+}
+
+type Globals struct {
+	Config  string
+	Verbose bool
+	NoColor bool
+	UI      *UI
+}
+
+type CLI struct {
+	Config  string `help:"Path to config file" short:"c" type:"path" env:"GHUP_CONFIG"`
+	Verbose bool   `help:"Enable verbose output" short:"v"`
+	NoColor bool   `help:"Disable colored output" env:"NO_COLOR"`
+
+	Refresh RefreshCmd `cmd:"" help:"Query GitHub and cache available releases (Stage 1)"`
+	Status  StatusCmd  `cmd:"" aliases:"list" help:"Show installed and available versions offline"`
+	Upgrade UpgradeCmd `cmd:"" help:"Install cached updates (Stage 2)"`
+	Update  UpdateCmd  `cmd:"" help:"Refresh and upgrade in one step"`
+	Match   MatchCmd   `cmd:"" help:"Inspect release assets for a repo and test regex patterns"`
+	Add     AddCmd     `cmd:"" help:"Add a new repository to the configuration"`
+}
+
+func resolveConfig(cfgPath string) (*config.Config, string, error) {
+	if cfgPath == "" {
+		cfgPath = config.DefaultConfigPath()
+	}
+	cfgPath = config.ExpandPath(cfgPath)
+
+	cfg, err := config.LoadFile(cfgPath)
+	if err != nil {
+		return nil, cfgPath, ConfigError{err: err}
+	}
+	return cfg, cfgPath, nil
+}
+
+func filterApps(cfg *config.Config, names []string) ([]config.AppConfig, error) {
+	if len(names) == 0 {
+		return cfg.Apps, nil
+	}
+
+	var res []config.AppConfig
+	for _, name := range names {
+		app := cfg.FindApp(name)
+		if app == nil {
+			return nil, fmt.Errorf("app %q not found in config", name)
+		}
+		res = append(res, *app)
+	}
+	return res, nil
+}
+
+func getGitHubClient(token, tokenEnv string) *github.Client {
+	apiBase := os.Getenv("GHUP_GITHUB_API_URL")
+	return github.NewClient(apiBase, token, tokenEnv)
+}
+type RefreshCmd struct {
+	Names  []string `arg:"" optional:"" help:"Optional app names to refresh"`
+	DryRun bool     `help:"Resolve releases without writing cache to state file"`
+}
+
+func (r *RefreshCmd) Run(g *Globals) error {
+	ctx := context.Background()
+	cfg, _, err := resolveConfig(g.Config)
+	if err != nil {
+		return err
+	}
+
+	apps, err := filterApps(cfg, r.Names)
+	if err != nil {
+		return err
+	}
+
+	statePath := config.ExpandPath(cfg.Defaults.StateFile)
+	lock, err := state.AcquireLock(statePath)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+	st.InvalidateStale(cfg)
+
+	token := os.Getenv(cfg.Defaults.TokenEnv)
+	client := getGitHubClient(token, cfg.Defaults.TokenEnv)
+
+	var succeeded, upToDate, failed int
+
+	for _, app := range apps {
+		g.UI.LogVerbose("Refreshing app %s (%s)", app.Name, app.Repo)
+
+		var etag string
+		if existing, ok := st.Apps[app.Name]; ok && existing.Available != nil {
+			etag = existing.Available.ETag
+		}
+
+		res, err := client.FetchRelease(ctx, app.Repo, app.Pin, app.EffectivePrereleases(cfg.Defaults), etag)
+		if err != nil {
+			g.UI.LogVerbose("Failed fetching release for %s: %v", app.Name, err)
+			st.SetAvailable(app.Name, state.AvailableInfo{
+				RefreshedAt: time.Now().UTC(),
+				ConfigHash:  app.ConfigHash(cfg.Defaults),
+				Error:       err.Error(),
+			})
+			fmt.Fprintf(g.UI.Err, "%s %s: %v\n", g.UI.Red("error"), app.Name, err)
+			failed++
+			continue
+		}
+
+		if res.NotModified {
+			// 304 Not Modified: release has not changed
+			if existing, ok := st.Apps[app.Name]; ok && existing.Available != nil {
+				existing.Available.RefreshedAt = time.Now().UTC()
+				st.Apps[app.Name] = existing
+			}
+			fmt.Fprintf(g.UI.Out, "%s: %s (304 Not Modified)\n", app.Name, g.UI.Green("up to date"))
+			upToDate++
+			continue
+		}
+
+		asset, err := github.MatchAsset(res.Release, app.Repo, app.AssetPattern)
+		if err != nil {
+			g.UI.LogVerbose("Failed matching asset for %s: %v", app.Name, err)
+			st.SetAvailable(app.Name, state.AvailableInfo{
+				RefreshedAt: time.Now().UTC(),
+				ConfigHash:  app.ConfigHash(cfg.Defaults),
+				Error:       err.Error(),
+			})
+			fmt.Fprintf(g.UI.Err, "%s %s: %v\n", g.UI.Red("error"), app.Name, err)
+			failed++
+			continue
+		}
+
+		var csURL string
+		if app.ChecksumPattern != "" {
+			if cs := github.MatchChecksumAsset(res.Release, app.ChecksumPattern); cs != nil {
+				csURL = cs.URL
+			}
+		}
+
+		st.SetAvailable(app.Name, state.AvailableInfo{
+			Tag:              res.Release.TagName,
+			AssetName:        asset.Name,
+			AssetURL:         asset.URL,
+			AssetSize:        asset.Size,
+			ChecksumAssetURL: csURL,
+			PublishedAt:      res.Release.PublishedAt,
+			ReleaseNotesURL:  res.Release.HTMLURL,
+			RefreshedAt:      time.Now().UTC(),
+			ETag:             res.ETag,
+			ConfigHash:       app.ConfigHash(cfg.Defaults),
+		})
+
+		fmt.Fprintf(g.UI.Out, "%s: resolved %s (%s)\n", app.Name, g.UI.Cyan(res.Release.TagName), asset.Name)
+		succeeded++
+	}
+
+	if !r.DryRun {
+		if err := st.Save(); err != nil {
+			return fmt.Errorf("failed to save state cache: %w", err)
+		}
+	} else {
+		fmt.Fprintln(g.UI.Out, g.UI.Dim("[dry-run] Cache was not written to disk"))
+	}
+
+	fmt.Fprintf(g.UI.Out, "Refresh complete: %d resolved, %d unchanged, %d failed\n", succeeded, upToDate, failed)
+	if failed > 0 {
+		return errors.New("one or more apps failed to refresh")
+	}
+	return nil
+}
+
+// StatusCmd
+type StatusCmd struct {
+	Names []string `arg:"" optional:"" help:"Optional app names to display"`
+}
+
+func (s *StatusCmd) Run(g *Globals) error {
+	cfg, _, err := resolveConfig(g.Config)
+	if err != nil {
+		return err
+	}
+
+	g.UI.CheckPathWarning(config.ExpandPath(cfg.Defaults.InstallDir))
+
+	apps, err := filterApps(cfg, s.Names)
+	if err != nil {
+		return err
+	}
+
+	statePath := config.ExpandPath(cfg.Defaults.StateFile)
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+	st.InvalidateStale(cfg)
+
+	fmt.Fprintf(g.UI.Out, "%-16s %-24s %-16s %-16s %s\n", "NAME", "REPO", "INSTALLED", "AVAILABLE", "STATUS")
+	fmt.Fprintf(g.UI.Out, "%s\n", strings.Repeat("-", 88))
+
+	var oldestRefreshed time.Time
+
+	for _, app := range apps {
+		appState := st.Apps[app.Name]
+		var instTag, availTag, statusText string
+
+		if appState.Installed != nil {
+			instTag = appState.Installed.Tag
+		} else {
+			instTag = "-"
+		}
+
+		if appState.Available != nil {
+			if !appState.Available.RefreshedAt.IsZero() {
+				if oldestRefreshed.IsZero() || appState.Available.RefreshedAt.Before(oldestRefreshed) {
+					oldestRefreshed = appState.Available.RefreshedAt
+				}
+			}
+
+			if appState.Available.Error != "" {
+				availTag = "error"
+				statusText = g.UI.Red("error: " + appState.Available.Error)
+			} else {
+				availTag = appState.Available.Tag
+				if instTag == "-" {
+					statusText = g.UI.Cyan("not installed")
+				} else if instTag == availTag {
+					statusText = g.UI.Green("up to date")
+				} else {
+					statusText = g.UI.Yellow(fmt.Sprintf("update available (%s -> %s)", instTag, availTag))
+				}
+			}
+		} else {
+			availTag = "-"
+			statusText = g.UI.Dim("unknown (run 'ghup refresh')")
+		}
+
+		fmt.Fprintf(g.UI.Out, "%-16s %-24s %-16s %-16s %s\n",
+			app.Name,
+			app.Repo,
+			instTag,
+			availTag,
+			statusText,
+		)
+	}
+
+	if !oldestRefreshed.IsZero() {
+		fmt.Fprintf(g.UI.Out, "\n%s: %s (%s)\n",
+			g.UI.Dim("Cache age"),
+			time.Since(oldestRefreshed).Truncate(time.Minute),
+			oldestRefreshed.Local().Format("2006-01-02 15:04:05"),
+		)
+	}
+
+	return nil
+}
+
+// UpgradeCmd
+type UpgradeCmd struct {
+	Names   []string      `arg:"" optional:"" help:"Optional app names to upgrade"`
+	DryRun  bool          `help:"Print upgrade actions without downloading or running hooks"`
+	Force   bool          `help:"Reinstall even if currently up to date"`
+	Version string        `help:"Upgrade a single app to a specific release tag (bypasses cache)"`
+	Refresh bool          `help:"Run refresh before upgrading"`
+	MaxAge  time.Duration `help:"With --refresh, only refresh if cache is older than duration"`
+}
+
+func (u *UpgradeCmd) Run(g *Globals) error {
+	ctx := context.Background()
+
+	if u.Version != "" && len(u.Names) != 1 {
+		return errors.New("--version requires specifying exactly one app name")
+	}
+
+	cfg, _, err := resolveConfig(g.Config)
+	if err != nil {
+		return err
+	}
+
+	apps, err := filterApps(cfg, u.Names)
+	if err != nil {
+		return err
+	}
+
+	statePath := config.ExpandPath(cfg.Defaults.StateFile)
+	lock, err := state.AcquireLock(statePath)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+	st.InvalidateStale(cfg)
+
+	token := os.Getenv(cfg.Defaults.TokenEnv)
+	client := getGitHubClient(token, cfg.Defaults.TokenEnv)
+
+	// If --refresh was requested:
+	if u.Refresh {
+		needsRefresh := true
+		if u.MaxAge > 0 {
+			needsRefresh = false
+			for _, app := range apps {
+				appState := st.Apps[app.Name]
+				if appState.Available == nil || time.Since(appState.Available.RefreshedAt) > u.MaxAge {
+					needsRefresh = true
+					break
+				}
+			}
+		}
+
+		if needsRefresh {
+			refCmd := RefreshCmd{Names: u.Names, DryRun: u.DryRun}
+			if err := refCmd.Run(g); err != nil {
+				return err
+			}
+			st, _ = state.Load(statePath)
+		}
+	}
+
+	// If --version is passed, live-resolve that single app
+	if u.Version != "" {
+		app := apps[0]
+		g.UI.LogVerbose("Live resolving version %s for %s", u.Version, app.Name)
+		res, err := client.FetchRelease(ctx, app.Repo, u.Version, false, "")
+		if err != nil {
+			return fmt.Errorf("failed to fetch version %s for %s: %w", u.Version, app.Name, err)
+		}
+		asset, err := github.MatchAsset(res.Release, app.Repo, app.AssetPattern)
+		if err != nil {
+			return err
+		}
+		var csURL string
+		if app.ChecksumPattern != "" {
+			if cs := github.MatchChecksumAsset(res.Release, app.ChecksumPattern); cs != nil {
+				csURL = cs.URL
+			}
+		}
+		st.SetAvailable(app.Name, state.AvailableInfo{
+			Tag:              res.Release.TagName,
+			AssetName:        asset.Name,
+			AssetURL:         asset.URL,
+			AssetSize:        asset.Size,
+			ChecksumAssetURL: csURL,
+			PublishedAt:      res.Release.PublishedAt,
+			ReleaseNotesURL:  res.Release.HTMLURL,
+			RefreshedAt:      time.Now().UTC(),
+			ConfigHash:       app.ConfigHash(cfg.Defaults),
+		})
+	}
+
+	var upgraded, skipped, failed int
+
+	for _, app := range apps {
+		appState, ok := st.Apps[app.Name]
+		if !ok || appState.Available == nil {
+			fmt.Fprintf(g.UI.Err, "%s: %s has no cached release (run 'ghup refresh' first)\n", g.UI.Red("error"), app.Name)
+			failed++
+			continue
+		}
+
+		if appState.Available.Error != "" {
+			fmt.Fprintf(g.UI.Err, "%s: %s cached release has error: %s\n", g.UI.Red("error"), app.Name, appState.Available.Error)
+			failed++
+			continue
+		}
+
+		// Check if up to date
+		if !u.Force && appState.Installed != nil && appState.Installed.Tag == appState.Available.Tag {
+			fmt.Fprintf(g.UI.Out, "%s: already up to date (%s)\n", app.Name, appState.Installed.Tag)
+			skipped++
+			continue
+		}
+
+		opts := install.InstallOptions{
+			App:      &app,
+			Defaults: cfg.Defaults,
+			Client:   client,
+			State:    st,
+			DryRun:   u.DryRun,
+			Out:      g.UI.Out,
+		}
+
+		if err := install.ExecuteUpgrade(ctx, opts); err != nil {
+			fmt.Fprintf(g.UI.Err, "%s upgrading %s: %v\n", g.UI.Red("error"), app.Name, err)
+			failed++
+			continue
+		}
+
+		upgraded++
+	}
+
+	fmt.Fprintf(g.UI.Out, "\nUpgrade summary: %d upgraded, %d skipped, %d failed\n", upgraded, skipped, failed)
+	if failed > 0 {
+		return errors.New("one or more apps failed to upgrade")
+	}
+	return nil
+}
+
+// UpdateCmd: refresh then upgrade
+type UpdateCmd struct {
+	Names  []string `arg:"" optional:"" help:"Optional app names to update"`
+	DryRun bool     `help:"Print actions without modifying files"`
+	Force  bool     `help:"Reinstall even if currently up to date"`
+}
+
+func (u *UpdateCmd) Run(g *Globals) error {
+	refCmd := RefreshCmd{Names: u.Names, DryRun: u.DryRun}
+	if err := refCmd.Run(g); err != nil {
+		return err
+	}
+
+	upCmd := UpgradeCmd{
+		Names:  u.Names,
+		DryRun: u.DryRun,
+		Force:  u.Force,
+	}
+	return upCmd.Run(g)
+}
+
+// MatchCmd
+type MatchCmd struct {
+	Repo    string `arg:"" help:"GitHub repository (owner/repo)"`
+	Pattern string `help:"Optional asset regex pattern to test against releases"`
+}
+
+func (m *MatchCmd) Run(g *Globals) error {
+	ctx := context.Background()
+	client := getGitHubClient(os.Getenv("GITHUB_TOKEN"), "GITHUB_TOKEN")
+
+	res, err := client.FetchRelease(ctx, m.Repo, "", false, "")
+	if err != nil {
+		return fmt.Errorf("failed to fetch release for %s: %w", m.Repo, err)
+	}
+
+	fmt.Fprintf(g.UI.Out, "Latest release: %s (%s)\n", g.UI.Bold(res.Release.TagName), res.Release.HTMLURL)
+	fmt.Fprintf(g.UI.Out, "Assets (%d total):\n", len(res.Release.Assets))
+
+	var expandedPattern string
+	if m.Pattern != "" {
+		expandedPattern = config.ExpandPattern(m.Pattern, "", "")
+		fmt.Fprintf(g.UI.Out, "Testing pattern: %s (expanded: %s)\n\n", m.Pattern, expandedPattern)
+	}
+
+	var matchCount int
+	for _, asset := range res.Release.Assets {
+		status := "      "
+		if m.Pattern != "" {
+			if matched, _ := filepath.Match(expandedPattern, asset.Name); matched || strings.Contains(asset.Name, expandedPattern) {
+				// regex check
+			}
+			matchedAsset, _ := github.MatchAsset(&github.Release{TagName: res.Release.TagName, Assets: []github.Asset{asset}}, m.Repo, m.Pattern)
+			if matchedAsset != nil {
+				status = g.UI.Green("[MATCH]")
+				matchCount++
+			} else {
+				status = g.UI.Dim("[     ]")
+			}
+		}
+		isArchive := github.IsArchiveOrPackage(asset.Name)
+		archiveNote := ""
+		if isArchive {
+			archiveNote = g.UI.Yellow(" (archive/package, disallowed)")
+		}
+
+		fmt.Fprintf(g.UI.Out, "%s %-45s %8.2f MB%s\n",
+			status,
+			asset.Name,
+			float64(asset.Size)/(1024*1024),
+			archiveNote,
+		)
+	}
+
+	if m.Pattern != "" {
+		fmt.Fprintf(g.UI.Out, "\nPattern matched %d asset(s).\n", matchCount)
+		if matchCount == 1 {
+			fmt.Fprintln(g.UI.Out, g.UI.Green("✓ Exactly 1 asset matched. Ready for config!"))
+		} else if matchCount == 0 {
+			fmt.Fprintln(g.UI.Out, g.UI.Red("✗ 0 assets matched. Tighten or fix pattern."))
+		} else {
+			fmt.Fprintln(g.UI.Out, g.UI.Yellow("✗ Multiple assets matched. Specify a more specific regex."))
+		}
+	}
+
+	return nil
+}
+
+// AddCmd: appends a repo to config
+type AddCmd struct {
+	Repo    string `arg:"" help:"GitHub repository (owner/repo)"`
+	Name    string `help:"App name (default: repository name)"`
+	Pattern string `help:"Asset regex pattern"`
+}
+
+func (a *AddCmd) Run(g *Globals) error {
+	ctx := context.Background()
+	parts := strings.Split(a.Repo, "/")
+	if len(parts) != 2 {
+		return fmt.Errorf("invalid repository %q (expected owner/repo)", a.Repo)
+	}
+
+	appName := a.Name
+	if appName == "" {
+		appName = parts[1]
+	}
+
+	cfgPath := g.Config
+	if cfgPath == "" {
+		cfgPath = config.DefaultConfigPath()
+	}
+	cfgPath = config.ExpandPath(cfgPath)
+
+	client := getGitHubClient(os.Getenv("GITHUB_TOKEN"), "GITHUB_TOKEN")
+	res, err := client.FetchRelease(ctx, a.Repo, "", false, "")
+	if err != nil {
+		return fmt.Errorf("failed to fetch repository release: %w", err)
+	}
+
+	pattern := a.Pattern
+	if pattern == "" {
+		// Try finding a suitable Linux binary asset
+		for _, asset := range res.Release.Assets {
+			if !github.IsArchiveOrPackage(asset.Name) && strings.Contains(asset.Name, "linux") {
+				pattern = fmt.Sprintf("^%s$", asset.Name)
+				break
+			}
+		}
+	}
+	if pattern == "" {
+		return errors.New("could not auto-detect a raw Linux binary asset; please provide --pattern")
+	}
+
+	// Append entry to config file
+	newEntry := fmt.Sprintf("\n  - name: %s\n    repo: %s\n    asset_pattern: '%s'\n", appName, a.Repo, pattern)
+
+	f, err := os.OpenFile(cfgPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open config %s: %w", cfgPath, err)
+	}
+	defer f.Close()
+
+	if _, err := f.WriteString(newEntry); err != nil {
+		return fmt.Errorf("failed to write to config %s: %w", cfgPath, err)
+	}
+
+	fmt.Fprintf(g.UI.Out, "Added %s to %s with asset_pattern %q\n", appName, cfgPath, pattern)
+	return nil
+}
+
+func main() {
+	var cli CLI
+	ctx := kong.Parse(&cli,
+		kong.Name("ghup"),
+		kong.Description("GitHub Releases raw binary updater for Linux"),
+		kong.UsageOnError(),
+	)
+
+	ui := NewUI(cli.NoColor, cli.Verbose)
+	globals := Globals{
+		Config:  cli.Config,
+		Verbose: cli.Verbose,
+		NoColor: cli.NoColor,
+		UI:      ui,
+	}
+
+	err := ctx.Run(&globals)
+	if err != nil {
+		var cfgErr ConfigError
+		if errors.As(err, &cfgErr) {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", ui.Red("configuration error"), cfgErr)
+			os.Exit(2)
+		}
+
+		fmt.Fprintf(os.Stderr, "%s: %v\n", ui.Red("error"), err)
+		os.Exit(1)
+	}
+}
