@@ -3,10 +3,11 @@
 `ghup` is a lightweight, zero-dependency CLI that keeps bare Linux binaries up to date directly from GitHub Releases, driven by a simple YAML configuration file.
 
 Targeted specifically for desktop and server Linux, including immutable and image-based systems (Fedora Silverblue, Kinoite, Bazzite, Fedora Atomic):
-- **Raw binaries only:** Downloads executable release assets directly. Does not extract archives (`.tar.gz`, `.zip`, `.xz`) or manage system packages (`.rpm`, `.deb`, Flatpak, AppImage).
+- **Raw binaries & Archive extraction:** Supports raw executable assets as well as archives (`.tar.gz`, `.tgz`, `.zip`, `.tar.bz2`, `.gz`) containing an executable binary. Extracts the target binary without leaving leftover extraction clutter. Does not manage system packages (`.rpm`, `.deb`, Flatpak, AppImage).
 - **Non-root & Atomic:** Installs into user-writable directories (defaulting to `~/.local/bin`). Does not touch `/usr` or invoke package managers or `sudo`.
 - **Atomic updates & rollback:** Downloads directly into the target directory to preserve SELinux context and ensure filesystem-atomic replacement via `rename()`. Supports backup (`.bak`) and automatic rollback if post-update hooks fail.
 - **Two-stage workflow:** Fast, offline-first workflow separating update checking (`ghup refresh` with ETag caching) from installation (`ghup upgrade`).
+- **Stew Migration:** Seamless one-step import of existing repositories from `stew` via `ghup import-stew`.
 
 ---
 
@@ -124,6 +125,9 @@ Commands:
 
   add <owner/repo> [--pattern REGEX] [--name NAME]
     Interactively or automatically detect and append a repository to your configuration
+
+  import-stew [--stew-file PATH] [--write]
+    Import installed repositories and versions from stew into ghup config and state
 ```
 
 ---
@@ -156,6 +160,7 @@ apps:
     repo: getsops/sops               # GitHub repository (owner/repo)
     asset_pattern: 'sops-v.*\.linux\.{arch}$' # Go regex matching release asset (required)
     install_as: sops                 # Installed binary name (default: app name)
+    binary_name: sops                # Name of binary inside archive if asset is tar.gz/zip (default: install_as)
     install_dir: ~/.local/bin        # Optional per-app override
     verify_elf: true                 # Verify ELF magic and architecture (default: true)
     pin: ""                          # Optional exact release tag to stay on (e.g. "v3.9.0")
@@ -176,6 +181,22 @@ The `asset_pattern` regex supports platform placeholders that expand according t
 - `{arch}`: Expands to `(?:amd64|x86_64)` on 64-bit x86 systems, and `(?:arm64|aarch64)` on 64-bit ARM systems.
 
 For example, `tool-{os}-{arch}$` allows one portable config entry to match `tool-linux-amd64` on x86_64 machines and `tool-linux-arm64` on ARM machines.
+
+---
+
+## Migrating from Stew
+
+If you currently use `stew`, `ghup` can automatically read your `~/.config/stew/stew.config.json` and `Stewfile.lock.json` to generate an equivalent `ghup` configuration and import all your currently installed versions:
+
+```bash
+# Preview generated configuration:
+ghup import-stew
+
+# Import and write to ~/.config/ghup/config.yaml and ~/.local/state/ghup/state.json:
+ghup import-stew --write
+```
+
+Once imported, `ghup status` will immediately recognize your existing installations, and `ghup refresh` followed by `ghup upgrade` will handle all future updates!
 
 ---
 

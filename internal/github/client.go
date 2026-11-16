@@ -17,10 +17,12 @@ import (
 
 var (
 	ErrNotModified = errors.New("release not modified (304)")
-	archiveExts    = []string{
+	packageExts    = []string{
+		".rpm", ".deb", ".appimage", ".msi", ".dmg", ".pkg",
+	}
+	archiveExts = []string{
 		".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2",
 		".zip", ".gz", ".xz", ".bz2", ".7z",
-		".rpm", ".deb", ".appimage",
 	}
 )
 
@@ -206,8 +208,19 @@ func (c *Client) FetchRelease(ctx context.Context, repo string, pin string, prer
 	}, nil
 }
 
-// IsArchiveOrPackage checks if a filename ends with a known archive or package extension.
-func IsArchiveOrPackage(filename string) bool {
+// IsPackage checks if a filename ends with a known OS package manager extension.
+func IsPackage(filename string) bool {
+	lower := strings.ToLower(filename)
+	for _, ext := range packageExts {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsArchive checks if a filename ends with a supported archive extension.
+func IsArchive(filename string) bool {
 	lower := strings.ToLower(filename)
 	for _, ext := range archiveExts {
 		if strings.HasSuffix(lower, ext) {
@@ -215,6 +228,11 @@ func IsArchiveOrPackage(filename string) bool {
 		}
 	}
 	return false
+}
+
+// IsArchiveOrPackage is retained for compatibility and checks if a file is an archive or package.
+func IsArchiveOrPackage(filename string) bool {
+	return IsArchive(filename) || IsPackage(filename)
 }
 
 // MatchAsset selects the target asset from release assets using the configured asset_pattern.
@@ -259,9 +277,9 @@ func MatchAsset(release *Release, repo, pattern string) (*Asset, error) {
 	}
 
 	asset := matched[0]
-	if IsArchiveOrPackage(asset.Name) {
+	if IsPackage(asset.Name) {
 		ext := filepath.Ext(asset.Name)
-		return nil, fmt.Errorf("asset %q is an archive or package (%s); ghup only supports raw binary assets, please tighten asset_pattern", asset.Name, ext)
+		return nil, fmt.Errorf("asset %q is a system package (%s); ghup only supports raw binaries or binary archives, please tighten asset_pattern", asset.Name, ext)
 	}
 
 	return &asset, nil

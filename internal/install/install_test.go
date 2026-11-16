@@ -195,3 +195,81 @@ func TestExecuteUpgrade_Flow(t *testing.T) {
 		t.Errorf("expected binary to be rolled back to original content, got %s", string(restoredContent))
 	}
 }
+
+func TestExecuteUpgrade_ArchiveTarGz(t *testing.T) {
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Skip("cannot get executable")
+	}
+	elfBytes, err := os.ReadFile(exePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tarGzPath := createTestTarGz(t, map[string][]byte{
+		"mytool-v2.0.0/bin/tool": elfBytes,
+	})
+	archiveBytes, err := os.ReadFile(tarGzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hasher := sha256.New()
+	hasher.Write(archiveBytes)
+	archiveHash := hex.EncodeToString(hasher.Sum(nil))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/asset-archive.tar.gz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(archiveBytes)
+	})
+	mux.HandleFunc("/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "%s  tool_linux_amd64.tar.gz\n", archiveHash)
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := github.NewClient(server.URL, "", "")
+	tmpDir := t.TempDir()
+	installDir := filepath.Join(tmpDir, "bin")
+	stateFile := filepath.Join(tmpDir, "state.json")
+
+	st := state.NewState(stateFile)
+	st.SetAvailable("tool", state.AvailableInfo{
+		Tag:              "v2.0.0",
+		AssetName:        "tool_linux_amd64.tar.gz",
+		AssetURL:         server.URL + "/asset-archive.tar.gz",
+		ChecksumAssetURL: server.URL + "/checksums.txt",
+	})
+
+	app := &config.AppConfig{
+		Name:            "tool",
+		Repo:            "owner/tool",
+		AssetPattern:    "tool_linux_amd64.tar.gz",
+		InstallDir:      installDir,
+		BinaryName:      "tool",
+		ChecksumPattern: "checksums",
+	}
+
+	opts := InstallOptions{
+		App:      app,
+		Defaults: config.DefaultConfig().Defaults,
+		Client:   client,
+		State:    st,
+	}
+
+	err = ExecuteUpgrade(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("ExecuteUpgrade from archive failed: %v", err)
+	}
+
+	installedBin := filepath.Join(installDir, "tool")
+	info, err := os.Stat(installedBin)
+	if err != nil {
+		t.Fatalf("extracted binary not installed: %v", err)
+	}
+	if info.Mode()&0111 == 0 {
+		t.Errorf("extracted binary is not executable: %v", info.Mode())
+	}
+}

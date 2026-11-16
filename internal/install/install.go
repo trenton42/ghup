@@ -184,6 +184,8 @@ func ExecuteUpgrade(ctx context.Context, opts InstallOptions) error {
 		return fmt.Errorf("failed to create temp file in %s: %w", targetDir, err)
 	}
 	tempPath := tempFile.Name()
+	_ = tempFile.Close() // will be populated via download or archive extraction
+
 	var cleanupTemp = true
 	defer func() {
 		if cleanupTemp {
@@ -191,28 +193,47 @@ func ExecuteUpgrade(ctx context.Context, opts InstallOptions) error {
 		}
 	}()
 
+	isArchive := IsArchive(avail.AssetName)
+	var downloadDest *os.File
+	var archivePath string
+
+	if isArchive {
+		archiveTempFile, err := os.CreateTemp(targetDir, fmt.Sprintf(".%s.archive.tmp.*", targetName))
+		if err != nil {
+			return fmt.Errorf("failed to create archive temp file: %w", err)
+		}
+		archivePath = archiveTempFile.Name()
+		defer os.Remove(archivePath)
+		downloadDest = archiveTempFile
+	} else {
+		downloadDest, err = os.OpenFile(tempPath, os.O_WRONLY|os.O_TRUNC, 0755)
+		if err != nil {
+			return fmt.Errorf("failed to open temp file for writing: %w", err)
+		}
+	}
+
 	fmt.Fprintf(out, "Downloading %s %s (%s)...\n", app.Name, avail.Tag, avail.AssetName)
 	body, _, err := opts.Client.DownloadAsset(ctx, avail.AssetURL)
 	if err != nil {
-		_ = tempFile.Close()
+		_ = downloadDest.Close()
 		return fmt.Errorf("failed to download %s: %w", avail.AssetName, err)
 	}
 
 	hasher := sha256.New()
-	writer := io.MultiWriter(tempFile, hasher)
+	writer := io.MultiWriter(downloadDest, hasher)
 
 	_, err = io.Copy(writer, body)
 	_ = body.Close()
-	if closeErr := tempFile.Close(); closeErr != nil && err == nil {
+	if closeErr := downloadDest.Close(); closeErr != nil && err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		return fmt.Errorf("failed writing asset to temp file %s: %w", tempPath, err)
+		return fmt.Errorf("failed writing asset: %w", err)
 	}
 
 	computedHash := hex.EncodeToString(hasher.Sum(nil))
 
-	// 3. Verify checksum if available
+	// 3. Verify checksum of downloaded asset if available
 	if avail.ChecksumAssetURL != "" {
 		fmt.Fprintf(out, "Verifying checksum for %s...\n", app.Name)
 		csBody, _, err := opts.Client.DownloadAsset(ctx, avail.ChecksumAssetURL)
@@ -225,6 +246,15 @@ func ExecuteUpgrade(ctx context.Context, opts InstallOptions) error {
 			return fmt.Errorf("failed to read checksum asset: %w", err)
 		}
 		if err := ParseAndVerifyChecksum(string(csData), avail.AssetName, computedHash); err != nil {
+			return err
+		}
+	}
+
+	// 4. If archive, extract target binary to tempPath
+	if isArchive {
+		binaryName := app.EffectiveBinaryName()
+		fmt.Fprintf(out, "Extracting %s from %s...\n", binaryName, avail.AssetName)
+		if err := ExtractBinaryFromArchive(archivePath, tempPath, binaryName); err != nil {
 			return err
 		}
 	}

@@ -44,8 +44,9 @@ type CLI struct {
 	Status  StatusCmd  `cmd:"" aliases:"list" help:"Show installed and available versions offline"`
 	Upgrade UpgradeCmd `cmd:"" help:"Install cached updates (Stage 2)"`
 	Update  UpdateCmd  `cmd:"" help:"Refresh and upgrade in one step"`
-	Match   MatchCmd   `cmd:"" help:"Inspect release assets for a repo and test regex patterns"`
-	Add     AddCmd     `cmd:"" help:"Add a new repository to the configuration"`
+	Match      MatchCmd      `cmd:"" help:"Inspect release assets for a repo and test regex patterns"`
+	Add        AddCmd        `cmd:"" help:"Add a new repository to the configuration"`
+	ImportStew ImportStewCmd `cmd:"" name:"import-stew" help:"Import installed repositories from stew into ghup config"`
 }
 
 func resolveConfig(cfgPath string) (*config.Config, string, error) {
@@ -577,6 +578,76 @@ func (a *AddCmd) Run(g *Globals) error {
 	}
 
 	fmt.Fprintf(g.UI.Out, "Added %s to %s with asset_pattern %q\n", appName, cfgPath, pattern)
+	return nil
+}
+
+// ImportStewCmd imports packages from stew's lockfile
+type ImportStewCmd struct {
+	StewFile string `help:"Path to Stewfile.lock.json (default: searches ~/.local/share/stew or ~/.config/stew)" short:"s"`
+	Write    bool   `help:"Write generated config to config file and import installed state" short:"w"`
+}
+
+func (i *ImportStewCmd) Run(g *Globals) error {
+	lockPath, stewBinPath, err := config.FindStewLockFile(i.StewFile)
+	if err != nil {
+		return fmt.Errorf("failed to locate stew lockfile: %w", err)
+	}
+
+	cfgPath := g.Config
+	if cfgPath == "" {
+		cfgPath = config.DefaultConfigPath()
+	}
+	cfgPath = config.ExpandPath(cfgPath)
+
+	cfg, installedMeta, err := config.GenerateFromStew(lockPath, stewBinPath)
+	if err != nil {
+		return err
+	}
+
+	if !i.Write {
+		fmt.Fprintf(g.UI.Out, "# Generated ghup configuration from %s\n", lockPath)
+		fmt.Fprintf(g.UI.Out, "# Use --write / -w to write this configuration to %s\n\n", cfgPath)
+		return cfg.Dump(g.UI.Out)
+	}
+
+	// Create config directory if needed
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
+		return fmt.Errorf("failed creating config directory: %w", err)
+	}
+
+	f, err := os.OpenFile(cfgPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("failed writing config to %s: %w", cfgPath, err)
+	}
+	if err := cfg.Dump(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	_ = f.Close()
+
+	// Also record current installed state in state.json
+	statePath := config.ExpandPath(cfg.Defaults.StateFile)
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+
+	for appName, meta := range installedMeta {
+		st.SetInstalled(appName, state.InstalledInfo{
+			Tag:           meta.Tag,
+			AssetName:     meta.AssetName,
+			AssetSHA256:   meta.AssetSHA256,
+			InstalledPath: meta.InstalledPath,
+			InstalledAt:   meta.InstalledAt,
+		})
+	}
+
+	if err := st.Save(); err != nil {
+		return fmt.Errorf("failed to save imported state: %w", err)
+	}
+
+	fmt.Fprintf(g.UI.Out, "%s Imported %d packages from %s into %s and state %s\n",
+		g.UI.Green("✓"), len(cfg.Apps), lockPath, cfgPath, statePath)
 	return nil
 }
 

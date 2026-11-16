@@ -47,13 +47,28 @@ func TestMatchAsset(t *testing.T) {
 		t.Errorf("expected multiple matches error, got: %v", err)
 	}
 
-	// Archive rejection
-	_, err = MatchAsset(rel, "owner/app", `app-linux-amd64\.tar\.gz$`)
-	if err == nil {
-		t.Fatalf("expected error on archive extension, got nil")
+	// Archive match allowed
+	a, err = MatchAsset(rel, "owner/app", `app-linux-amd64\.tar\.gz$`)
+	if err != nil {
+		t.Fatalf("unexpected error on archive asset: %v", err)
 	}
-	if !strings.Contains(err.Error(), "archive or package") {
-		t.Errorf("expected archive rejection error, got: %v", err)
+	if a.Name != "app-linux-amd64.tar.gz" {
+		t.Errorf("expected app-linux-amd64.tar.gz, got %s", a.Name)
+	}
+
+	// Package rejection (.deb/.rpm)
+	pkgRel := &Release{
+		TagName: "v1.0.0",
+		Assets: []Asset{
+			{Name: "app_amd64.deb", URL: "http://api/deb"},
+		},
+	}
+	_, err = MatchAsset(pkgRel, "owner/app", `.*\.deb$`)
+	if err == nil {
+		t.Fatalf("expected error on package extension, got nil")
+	}
+	if !strings.Contains(err.Error(), "system package") {
+		t.Errorf("expected package rejection error, got: %v", err)
 	}
 }
 

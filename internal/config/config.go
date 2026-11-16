@@ -43,11 +43,11 @@ func (d Duration) Duration() time.Duration {
 }
 
 type Defaults struct {
-	InstallDir  string `yaml:"install_dir"`
-	StateFile   string `yaml:"state_file"`
-	TokenEnv    string `yaml:"token_env"`
-	Prereleases bool   `yaml:"prereleases"`
-	KeepBackup  *bool  `yaml:"keep_backup"`
+	InstallDir  string `yaml:"install_dir,omitempty"`
+	StateFile   string `yaml:"state_file,omitempty"`
+	TokenEnv    string `yaml:"token_env,omitempty"`
+	Prereleases bool   `yaml:"prereleases,omitempty"`
+	KeepBackup  *bool  `yaml:"keep_backup,omitempty"`
 }
 
 func (d Defaults) IsKeepBackup() bool {
@@ -61,16 +61,17 @@ type AppConfig struct {
 	Name                  string   `yaml:"name"`
 	Repo                  string   `yaml:"repo"`
 	AssetPattern          string   `yaml:"asset_pattern"`
-	InstallAs             string   `yaml:"install_as"`
-	InstallDir            string   `yaml:"install_dir"`
-	VerifyELF             *bool    `yaml:"verify_elf"`
-	Pin                   string   `yaml:"pin"`
-	Prereleases           *bool    `yaml:"prereleases"`
-	ChecksumPattern       string   `yaml:"checksum_pattern"`
-	PreUpdate             []string `yaml:"pre_update"`
-	PostUpdate            []string `yaml:"post_update"`
-	HookTimeout           Duration `yaml:"hook_timeout"`
-	RollbackOnPostFailure bool     `yaml:"rollback_on_post_failure"`
+	InstallAs             string   `yaml:"install_as,omitempty"`
+	InstallDir            string   `yaml:"install_dir,omitempty"`
+	BinaryName            string   `yaml:"binary_name,omitempty"`
+	VerifyELF             *bool    `yaml:"verify_elf,omitempty"`
+	Pin                   string   `yaml:"pin,omitempty"`
+	Prereleases           *bool    `yaml:"prereleases,omitempty"`
+	ChecksumPattern       string   `yaml:"checksum_pattern,omitempty"`
+	PreUpdate             []string `yaml:"pre_update,omitempty"`
+	PostUpdate            []string `yaml:"post_update,omitempty"`
+	HookTimeout           Duration `yaml:"hook_timeout,omitempty"`
+	RollbackOnPostFailure bool     `yaml:"rollback_on_post_failure,omitempty"`
 }
 
 func (a AppConfig) EffectiveInstallAs() string {
@@ -78,6 +79,13 @@ func (a AppConfig) EffectiveInstallAs() string {
 		return a.InstallAs
 	}
 	return a.Name
+}
+
+func (a AppConfig) EffectiveBinaryName() string {
+	if a.BinaryName != "" {
+		return a.BinaryName
+	}
+	return a.EffectiveInstallAs()
 }
 
 func (a AppConfig) EffectiveInstallDir(defaults Defaults) string {
@@ -110,8 +118,8 @@ func (a AppConfig) EffectiveHookTimeout() time.Duration {
 func (a AppConfig) ConfigHash(defaults Defaults) string {
 	h := sha256.New()
 	prerelease := a.EffectivePrereleases(defaults)
-	fmt.Fprintf(h, "repo:%s\npattern:%s\npin:%s\nprerelease:%t\nchecksum:%s\n",
-		a.Repo, a.AssetPattern, a.Pin, prerelease, a.ChecksumPattern)
+	fmt.Fprintf(h, "repo:%s\npattern:%s\npin:%s\nprerelease:%t\nchecksum:%s\nbinary:%s\n",
+		a.Repo, a.AssetPattern, a.Pin, prerelease, a.ChecksumPattern, a.EffectiveBinaryName())
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -299,6 +307,18 @@ func (c *Config) Validate() error {
 	}
 
 	return nil
+}
+
+// Dump writes the Config to w in YAML format using v4 dumper.
+func (c *Config) Dump(w io.Writer) error {
+	dumper, err := yaml.NewDumper(w)
+	if err != nil {
+		return fmt.Errorf("failed to create YAML dumper: %w", err)
+	}
+	if err := dumper.Dump(c); err != nil {
+		return fmt.Errorf("failed to dump YAML: %w", err)
+	}
+	return dumper.Close()
 }
 
 // FindApp returns an AppConfig by name, or nil if not found.

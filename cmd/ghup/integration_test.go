@@ -232,3 +232,58 @@ apps:
 		t.Errorf("expected pinned-tool Available cache to remain intact")
 	}
 }
+
+func TestImportStew_Integration(t *testing.T) {
+	stewPath := config.ExpandPath("~/.local/share/stew/Stewfile.lock.json")
+	if _, err := os.Stat(stewPath); err != nil {
+		t.Skip("no stew lockfile found")
+	}
+
+	tmpDir := t.TempDir()
+	cfgFile := filepath.Join(tmpDir, "config.yaml")
+
+	var outBuf bytes.Buffer
+	ui := &UI{
+		NoColor: true,
+		Out:     &outBuf,
+		Err:     &outBuf,
+	}
+	globals := &Globals{
+		Config:  cfgFile,
+		NoColor: true,
+		UI:      ui,
+	}
+
+	importCmd := ImportStewCmd{
+		StewFile: stewPath,
+		Write:    true,
+	}
+
+	err := importCmd.Run(globals)
+	if err != nil {
+		t.Fatalf("ImportStewCmd failed: %v", err)
+	}
+
+	// Verify config was written and can be loaded
+	cfg, err := config.LoadFile(cfgFile)
+	if err != nil {
+		t.Fatalf("failed loading imported config: %v", err)
+	}
+
+	if len(cfg.Apps) != 16 {
+		t.Errorf("expected 16 imported apps, got %d", len(cfg.Apps))
+	}
+
+	// Verify status command works offline with imported state
+	outBuf.Reset()
+	statusCmd := StatusCmd{}
+	err = statusCmd.Run(globals)
+	if err != nil {
+		t.Fatalf("StatusCmd failed on imported config: %v", err)
+	}
+
+	outStr := outBuf.String()
+	if !strings.Contains(outStr, "eza") || !strings.Contains(outStr, "rg") || !strings.Contains(outStr, "zellij") {
+		t.Errorf("status output missing expected tools: %s", outStr)
+	}
+}
