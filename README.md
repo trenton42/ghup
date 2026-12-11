@@ -15,20 +15,15 @@ Targeted specifically for desktop and server Linux, including immutable and imag
 
 ### Static Binary
 
-Download the latest static binary for your architecture from [Releases](https://github.com/yourusername/ghup/releases):
+Download the latest static binary for your architecture from [Releases](https://github.com/yourusername/ghup/releases). Expand the archive, and move ghup to `~/.local/bin`
 
-```bash
-# Example for Linux x86_64 / amd64:
-curl -Lo ~/.local/bin/ghup https://github.com/yourusername/ghup/releases/latest/download/ghup-linux-amd64
-chmod +x ~/.local/bin/ghup
-```
 
 Make sure `~/.local/bin` is in your `$PATH`.
 
 ### From Source
 
 ```bash
-git clone https://github.com/yourusername/ghup.git
+git clone https://github.com/trenton42/ghup.git
 cd ghup
 CGO_ENABLED=0 go build -o ghup ./cmd/ghup
 cp ghup ~/.local/bin/
@@ -321,7 +316,7 @@ systemctl --user list-timers ghup.timer
 ```yaml
 apps:
   - name: ghup
-    repo: yourusername/ghup
+    repo: trenton42/ghup
     asset_pattern: '^ghup-linux-{arch}$'
     install_as: ghup
 ```
