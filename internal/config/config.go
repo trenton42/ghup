@@ -42,6 +42,10 @@ func (d Duration) Duration() time.Duration {
 	return time.Duration(d)
 }
 
+func (d Duration) MarshalYAML() (any, error) {
+	return time.Duration(d).String(), nil
+}
+
 type Defaults struct {
 	InstallDir  string `yaml:"install_dir,omitempty"`
 	StateFile   string `yaml:"state_file,omitempty"`

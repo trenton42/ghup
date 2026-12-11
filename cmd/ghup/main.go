@@ -9,11 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alecthomas/kong"
 	"ghup/internal/config"
 	"ghup/internal/github"
 	"ghup/internal/install"
 	"ghup/internal/state"
+
+	"github.com/alecthomas/kong"
 )
 
 type ConfigError struct {
@@ -85,6 +86,7 @@ func getGitHubClient(token, tokenEnv string) *github.Client {
 	apiBase := os.Getenv("GHUP_GITHUB_API_URL")
 	return github.NewClient(apiBase, token, tokenEnv)
 }
+
 type RefreshCmd struct {
 	Names  []string `arg:"" optional:"" help:"Optional app names to refresh"`
 	DryRun bool     `help:"Resolve releases without writing cache to state file"`
@@ -637,20 +639,43 @@ func (a *AddCmd) Run(g *Globals) error {
 		return errors.New("could not auto-detect a raw Linux binary asset; please provide --pattern")
 	}
 
-	// Append entry to config file
-	newEntry := fmt.Sprintf("\n  - name: %s\n    repo: %s\n    asset_pattern: '%s'\n", appName, a.Repo, pattern)
+	expandedPath := config.ExpandPath(cfgPath)
 
-	f, err := os.OpenFile(cfgPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	cfg, err := config.LoadFile(expandedPath)
 	if err != nil {
-		return fmt.Errorf("failed to open config %s: %w", cfgPath, err)
-	}
-	defer f.Close()
-
-	if _, err := f.WriteString(newEntry); err != nil {
-		return fmt.Errorf("failed to write to config %s: %w", cfgPath, err)
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("failed to load config %s: %w", expandedPath, err)
+		}
+		cfg = config.DefaultConfig()
 	}
 
-	fmt.Fprintf(g.UI.Out, "Added %s to %s with asset_pattern %q\n", appName, cfgPath, pattern)
+	cfg.Apps = append(cfg.Apps, config.AppConfig{
+		Name:         appName,
+		Repo:         a.Repo,
+		AssetPattern: pattern,
+	})
+
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(expandedPath), 0o755); err != nil {
+		return fmt.Errorf("failed to create config directory: %w", err)
+	}
+
+	f, err := os.OpenFile(expandedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("failed writing config to %s: %w", expandedPath, err)
+	}
+	if err := cfg.Dump(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed closing config %s: %w", expandedPath, err)
+	}
+
+	fmt.Fprintf(g.UI.Out, "Added %s to %s with asset_pattern %q\n", appName, expandedPath, pattern)
 	return nil
 }
 
