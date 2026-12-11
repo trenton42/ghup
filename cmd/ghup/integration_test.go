@@ -287,3 +287,243 @@ func TestImportStew_Integration(t *testing.T) {
 		t.Errorf("status output missing expected tools: %s", outStr)
 	}
 }
+
+func TestStatusCmd_ColumnAlignmentAndZebra(t *testing.T) {
+	tmpDir := t.TempDir()
+	configFile := filepath.Join(tmpDir, "config.yaml")
+	stateFile := filepath.Join(tmpDir, "state.json")
+
+	configContent := fmt.Sprintf(`
+defaults:
+  install_dir: %s/bin
+  state_file: %s
+apps:
+  - name: exceptionally-long-application-name-tool
+    repo: some-org/very-long-repository-name-for-app
+    asset_pattern: ".*"
+  - name: tiny
+    repo: org/repo
+    asset_pattern: ".*"
+  - name: medium-tool
+    repo: medium/tool
+    asset_pattern: ".*"
+`, tmpDir, stateFile)
+
+	if err := os.WriteFile(configFile, []byte(configContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Test with NoColor: true
+	var outBuf, errBuf bytes.Buffer
+	uiPlain := &UI{
+		NoColor: true,
+		Out:     &outBuf,
+		Err:     &errBuf,
+	}
+	globalsPlain := &Globals{
+		Config:  configFile,
+		NoColor: true,
+		UI:      uiPlain,
+	}
+
+	statusCmd := StatusCmd{}
+	if err := statusCmd.Run(globalsPlain); err != nil {
+		t.Fatalf("StatusCmd failed: %v", err)
+	}
+
+	plainOut := outBuf.String()
+	lines := strings.Split(strings.TrimRight(plainOut, "\n"), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("expected at least 5 lines (header, sep, 3 apps), got %d lines:\n%s", len(lines), plainOut)
+	}
+
+	// Header line
+	headerLine := lines[0]
+	repoIdx := strings.Index(headerLine, "REPO")
+	instIdx := strings.Index(headerLine, "INSTALLED")
+	availIdx := strings.Index(headerLine, "AVAILABLE")
+	statusIdx := strings.Index(headerLine, "STATUS")
+
+	if repoIdx == -1 || instIdx == -1 || availIdx == -1 || statusIdx == -1 {
+		t.Fatalf("failed to locate header columns in header:\n%s", headerLine)
+	}
+
+	// Data rows start at index 2 (0: header, 1: separator)
+	for i := 2; i < 5; i++ {
+		row := lines[i]
+		if len(row) < statusIdx {
+			t.Errorf("row %d too short: %q", i, row)
+			continue
+		}
+		// REPO column check
+		repoChar := row[repoIdx]
+		if repoChar == ' ' {
+			t.Errorf("row %d has whitespace where REPO column should start: %q", i, row)
+		}
+		// Column before REPO should be spaces
+		if row[repoIdx-1] != ' ' || row[repoIdx-2] != ' ' {
+			t.Errorf("row %d does not have column spacing before REPO: %q", i, row)
+		}
+		// INSTALLED column check
+		if row[instIdx] == ' ' {
+			t.Errorf("row %d has whitespace where INSTALLED column should start: %q", i, row)
+		}
+		// AVAILABLE column check
+		if row[availIdx] == ' ' {
+			t.Errorf("row %d has whitespace where AVAILABLE column should start: %q", i, row)
+		}
+		// STATUS column check
+		if row[statusIdx] == ' ' {
+			t.Errorf("row %d has whitespace where STATUS column should start: %q", i, row)
+		}
+	}
+
+	// Verify no escape codes in plain output
+	if strings.Contains(plainOut, "\033[") {
+		t.Errorf("expected no ANSI escape codes in NoColor mode, got:\n%s", plainOut)
+	}
+
+	// 2. Test with NoColor: false (Zebra striping enabled)
+	outBuf.Reset()
+	errBuf.Reset()
+	uiColor := &UI{
+		NoColor: false,
+		Out:     &outBuf,
+		Err:     &errBuf,
+	}
+	globalsColor := &Globals{
+		Config:  configFile,
+		NoColor: false,
+		UI:      uiColor,
+	}
+
+	if err := statusCmd.Run(globalsColor); err != nil {
+		t.Fatalf("StatusCmd with color failed: %v", err)
+	}
+
+	colorOut := outBuf.String()
+	// Row 1 (tiny, 2nd app) should have zebra background code
+	if !strings.Contains(colorOut, "\033[48;5;") {
+		t.Errorf("expected zebra background escape code in colored output:\n%s", colorOut)
+	}
+}
+
+func TestUpgradeCmd_OnlyShowsUpgradedApps(t *testing.T) {
+	tmpDir := t.TempDir()
+	installDir := filepath.Join(tmpDir, "bin")
+	stateFile := filepath.Join(tmpDir, "state.json")
+	configFile := filepath.Join(tmpDir, "config.yaml")
+
+	configContent := fmt.Sprintf(`
+defaults:
+  install_dir: %s
+  state_file: %s
+
+apps:
+  - name: up-to-date-app
+    repo: org/up-to-date
+    asset_pattern: 'app-linux-amd64$'
+
+  - name: pending-app
+    repo: org/pending
+    asset_pattern: 'pending-linux-amd64$'
+`, installDir, stateFile)
+
+	if err := os.WriteFile(configFile, []byte(configContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.LoadFile(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := state.Load(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st.SetInstalled("up-to-date-app", state.InstalledInfo{
+		Tag:           "v1.0.0",
+		AssetName:     "app-linux-amd64",
+		InstalledPath: filepath.Join(installDir, "up-to-date-app"),
+	})
+	st.SetAvailable("up-to-date-app", state.AvailableInfo{
+		Tag:        "v1.0.0",
+		AssetName:  "app-linux-amd64",
+		AssetURL:   "http://example.invalid/app-linux-amd64",
+		ConfigHash: cfg.Apps[0].ConfigHash(cfg.Defaults),
+	})
+
+	st.SetInstalled("pending-app", state.InstalledInfo{
+		Tag:           "v1.0.0",
+		AssetName:     "pending-linux-amd64",
+		InstalledPath: filepath.Join(installDir, "pending-app"),
+	})
+	st.SetAvailable("pending-app", state.AvailableInfo{
+		Tag:        "v2.0.0",
+		AssetName:  "pending-linux-amd64",
+		AssetURL:   "http://example.invalid/pending-linux-amd64",
+		ConfigHash: cfg.Apps[1].ConfigHash(cfg.Defaults),
+	})
+
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	ui := &UI{
+		NoColor: true,
+		Verbose: false,
+		Out:     &outBuf,
+		Err:     &errBuf,
+	}
+	globals := &Globals{
+		Config:  configFile,
+		NoColor: true,
+		UI:      ui,
+	}
+
+	upCmd := UpgradeCmd{DryRun: true}
+	if err := upCmd.Run(globals); err != nil {
+		t.Fatalf("UpgradeCmd failed: %v", err)
+	}
+
+	out := outBuf.String()
+	if !strings.Contains(out, "pending-app") {
+		t.Errorf("expected pending-app in output:\n%s", out)
+	}
+	if strings.Contains(out, "up-to-date-app") {
+		t.Errorf("did not expect up-to-date-app in non-verbose upgrade output:\n%s", out)
+	}
+	if strings.Contains(out, "already up to date") {
+		t.Errorf("did not expect 'already up to date' in non-verbose upgrade output:\n%s", out)
+	}
+	if !strings.Contains(out, "Upgrade summary: 1 upgraded, 1 skipped, 0 failed") {
+		t.Errorf("unexpected upgrade summary:\n%s", out)
+	}
+
+	// Verify when all apps are up to date, nothing is printed per-app
+	st.SetInstalled("pending-app", state.InstalledInfo{
+		Tag:           "v2.0.0",
+		AssetName:     "pending-linux-amd64",
+		InstalledPath: filepath.Join(installDir, "pending-app"),
+	})
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	if err := upCmd.Run(globals); err != nil {
+		t.Fatalf("UpgradeCmd (all up to date) failed: %v", err)
+	}
+
+	out = outBuf.String()
+	if strings.Contains(out, "up-to-date-app") || strings.Contains(out, "pending-app") {
+		t.Errorf("did not expect any app names when all are up to date:\n%s", out)
+	}
+	if out != "Upgrade summary: 0 upgraded, 2 skipped, 0 failed\n" {
+		t.Errorf("expected clean summary only, got %q", out)
+	}
+}

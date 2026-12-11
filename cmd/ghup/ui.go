@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 type UI struct {
@@ -17,6 +19,11 @@ type UI struct {
 func NewUI(noColor, verbose bool) *UI {
 	if os.Getenv("NO_COLOR") != "" {
 		noColor = true
+	}
+	if fi, err := os.Stdout.Stat(); err == nil {
+		if (fi.Mode() & os.ModeCharDevice) == 0 {
+			noColor = true
+		}
 	}
 	return &UI{
 		NoColor: noColor,
@@ -66,6 +73,33 @@ func (u *UI) Dim(s string) string {
 		return s
 	}
 	return "\033[2m" + s + "\033[0m"
+}
+
+func (u *UI) Zebra(s string) string {
+	if u.NoColor {
+		return s
+	}
+	bgCode := "\033[48;5;236m"
+	if isLightTerminal() {
+		bgCode = "\033[48;5;254m"
+	}
+	styled := strings.ReplaceAll(s, "\033[0m", "\033[0m"+bgCode)
+	return bgCode + styled + "\033[0m"
+}
+
+func isLightTerminal() bool {
+	fgbg := os.Getenv("COLORFGBG")
+	if fgbg == "" {
+		return false
+	}
+	parts := strings.Split(fgbg, ";")
+	if len(parts) >= 2 {
+		bgStr := parts[len(parts)-1]
+		if bgNum, err := strconv.Atoi(bgStr); err == nil {
+			return bgNum == 7 || bgNum >= 11
+		}
+	}
+	return false
 }
 
 func (u *UI) LogVerbose(format string, args ...any) {

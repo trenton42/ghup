@@ -33,6 +33,7 @@ type Globals struct {
 	Verbose bool
 	NoColor bool
 	UI      *UI
+	Model   *kong.Application
 }
 
 type CLI struct {
@@ -40,13 +41,15 @@ type CLI struct {
 	Verbose bool   `help:"Enable verbose output" short:"v"`
 	NoColor bool   `help:"Disable colored output" env:"NO_COLOR"`
 
-	Refresh RefreshCmd `cmd:"" help:"Query GitHub and cache available releases (Stage 1)"`
-	Status  StatusCmd  `cmd:"" aliases:"list" help:"Show installed and available versions offline"`
-	Upgrade UpgradeCmd `cmd:"" help:"Install cached updates (Stage 2)"`
-	Update  UpdateCmd  `cmd:"" help:"Refresh and upgrade in one step"`
+	Refresh    RefreshCmd    `cmd:"" help:"Query GitHub and cache available releases (Stage 1)"`
+	Status     StatusCmd     `cmd:"" aliases:"list" help:"Show installed and available versions offline"`
+	Upgrade    UpgradeCmd    `cmd:"" help:"Install cached updates (Stage 2)"`
+	Update     UpdateCmd     `cmd:"" help:"Refresh and upgrade in one step"`
 	Match      MatchCmd      `cmd:"" help:"Inspect release assets for a repo and test regex patterns"`
 	Add        AddCmd        `cmd:"" help:"Add a new repository to the configuration"`
 	ImportStew ImportStewCmd `cmd:"" name:"import-stew" help:"Import installed repositories from stew into ghup config"`
+	Completion CompletionCmd `cmd:"" help:"Generate shell tab completion scripts (bash, zsh, fish)"`
+	Complete   CompleteCmd   `cmd:"" name:"__complete" hidden:"" help:"Internal dynamic completion helper"`
 }
 
 func resolveConfig(cfgPath string) (*config.Config, string, error) {
@@ -226,14 +229,21 @@ func (s *StatusCmd) Run(g *Globals) error {
 	}
 	st.InvalidateStale(cfg)
 
-	fmt.Fprintf(g.UI.Out, "%-16s %-24s %-16s %-16s %s\n", "NAME", "REPO", "INSTALLED", "AVAILABLE", "STATUS")
-	fmt.Fprintf(g.UI.Out, "%s\n", strings.Repeat("-", 88))
+	type statusRow struct {
+		name       string
+		repo       string
+		instTag    string
+		availTag   string
+		rawStatus  string
+		statusText string
+	}
 
+	rows := make([]statusRow, 0, len(apps))
 	var oldestRefreshed time.Time
 
 	for _, app := range apps {
 		appState := st.Apps[app.Name]
-		var instTag, availTag, statusText string
+		var instTag, availTag, rawStatus, statusText string
 
 		if appState.Installed != nil {
 			instTag = appState.Installed.Tag
@@ -250,29 +260,87 @@ func (s *StatusCmd) Run(g *Globals) error {
 
 			if appState.Available.Error != "" {
 				availTag = "error"
-				statusText = g.UI.Red("error: " + appState.Available.Error)
+				rawStatus = "error: " + appState.Available.Error
+				statusText = g.UI.Red(rawStatus)
 			} else {
 				availTag = appState.Available.Tag
 				if instTag == "-" {
-					statusText = g.UI.Cyan("not installed")
+					rawStatus = "not installed"
+					statusText = g.UI.Cyan(rawStatus)
 				} else if instTag == availTag {
-					statusText = g.UI.Green("up to date")
+					rawStatus = "up to date"
+					statusText = g.UI.Green(rawStatus)
 				} else {
-					statusText = g.UI.Yellow(fmt.Sprintf("update available (%s -> %s)", instTag, availTag))
+					rawStatus = fmt.Sprintf("update available (%s -> %s)", instTag, availTag)
+					statusText = g.UI.Yellow(rawStatus)
 				}
 			}
 		} else {
 			availTag = "-"
-			statusText = g.UI.Dim("unknown (run 'ghup refresh')")
+			rawStatus = "unknown (run 'ghup refresh')"
+			statusText = g.UI.Dim(rawStatus)
 		}
 
-		fmt.Fprintf(g.UI.Out, "%-16s %-24s %-16s %-16s %s\n",
-			app.Name,
-			app.Repo,
-			instTag,
-			availTag,
-			statusText,
+		rows = append(rows, statusRow{
+			name:       app.Name,
+			repo:       app.Repo,
+			instTag:    instTag,
+			availTag:   availTag,
+			rawStatus:  rawStatus,
+			statusText: statusText,
+		})
+	}
+
+	wName := len("NAME")
+	wRepo := len("REPO")
+	wInst := len("INSTALLED")
+	wAvail := len("AVAILABLE")
+	wStatus := len("STATUS")
+
+	for _, r := range rows {
+		if len(r.name) > wName {
+			wName = len(r.name)
+		}
+		if len(r.repo) > wRepo {
+			wRepo = len(r.repo)
+		}
+		if len(r.instTag) > wInst {
+			wInst = len(r.instTag)
+		}
+		if len(r.availTag) > wAvail {
+			wAvail = len(r.availTag)
+		}
+		if len(r.rawStatus) > wStatus {
+			wStatus = len(r.rawStatus)
+		}
+	}
+
+	totalWidth := wName + 2 + wRepo + 2 + wInst + 2 + wAvail + 2 + wStatus
+
+	header := fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  %s",
+		wName, "NAME",
+		wRepo, "REPO",
+		wInst, "INSTALLED",
+		wAvail, "AVAILABLE",
+		"STATUS",
+	)
+	fmt.Fprintln(g.UI.Out, g.UI.Bold(header))
+	fmt.Fprintln(g.UI.Out, g.UI.Dim(strings.Repeat("-", totalWidth)))
+
+	for i, r := range rows {
+		linePrefix := fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  ",
+			wName, r.name,
+			wRepo, r.repo,
+			wInst, r.instTag,
+			wAvail, r.availTag,
 		)
+		pad := strings.Repeat(" ", wStatus-len(r.rawStatus))
+		if i%2 == 1 && !g.UI.NoColor {
+			line := linePrefix + r.statusText + pad
+			fmt.Fprintln(g.UI.Out, g.UI.Zebra(line))
+		} else {
+			fmt.Fprintf(g.UI.Out, "%s%s\n", linePrefix, r.statusText)
+		}
 	}
 
 	if !oldestRefreshed.IsZero() {
@@ -401,7 +469,7 @@ func (u *UpgradeCmd) Run(g *Globals) error {
 
 		// Check if up to date
 		if !u.Force && appState.Installed != nil && appState.Installed.Tag == appState.Available.Tag {
-			fmt.Fprintf(g.UI.Out, "%s: already up to date (%s)\n", app.Name, appState.Installed.Tag)
+			g.UI.LogVerbose("%s: already up to date (%s)", app.Name, appState.Installed.Tag)
 			skipped++
 			continue
 		}
@@ -424,7 +492,10 @@ func (u *UpgradeCmd) Run(g *Globals) error {
 		upgraded++
 	}
 
-	fmt.Fprintf(g.UI.Out, "\nUpgrade summary: %d upgraded, %d skipped, %d failed\n", upgraded, skipped, failed)
+	if upgraded > 0 {
+		fmt.Fprintln(g.UI.Out)
+	}
+	fmt.Fprintf(g.UI.Out, "Upgrade summary: %d upgraded, %d skipped, %d failed\n", upgraded, skipped, failed)
 	if failed > 0 {
 		return errors.New("one or more apps failed to upgrade")
 	}
@@ -667,6 +738,7 @@ func main() {
 		Verbose: cli.Verbose,
 		NoColor: cli.NoColor,
 		UI:      ui,
+		Model:   ctx.Model,
 	}
 
 	err := ctx.Run(&globals)

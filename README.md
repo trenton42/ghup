@@ -128,6 +128,30 @@ Commands:
 
   import-stew [--stew-file PATH] [--write]
     Import installed repositories and versions from stew into ghup config and state
+
+  completion <bash|zsh|fish>
+    Generate shell tab completion scripts (bash, zsh, fish)
+```
+
+---
+
+## Shell Tab Completions
+
+`ghup` can generate tab completion scripts for `bash`, `zsh`, and `fish` (including dynamic completion of configured app names):
+
+```bash
+# Zsh (add to ~/.zshrc):
+source <(ghup completion zsh)
+
+# Or save to a directory in your $fpath (e.g. ~/.zsh/completions):
+mkdir -p ~/.zsh/completions
+ghup completion zsh > ~/.zsh/completions/_ghup
+
+# Bash (add to ~/.bashrc):
+source <(ghup completion bash)
+
+# Fish:
+ghup completion fish > ~/.config/fish/completions/ghup.fish
 ```
 
 ---
