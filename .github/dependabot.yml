@@ -1,23 +1,14 @@
 version: 2
 updates:
   - package-ecosystem: "gomod"
-    # Use "/" for a single root go.mod, or use directories: ["**/*"] for monorepos/submodules
     directory: "/"
     schedule:
       interval: "weekly"
-      # Optional: pin to a specific day/time so updates arrive predictably
       day: "monday"
       time: "06:00"
       timezone: "America/Detroit"
-
-    # Recommended: Wait 3 days (GitHub's default) before opening version update PRs
-    # to mitigate newly published compromised or buggy packages.
-    # (Security updates bypass cooldown automatically.)
     cooldown:
       default-days: 3
-
-    # Recommended: Batch non-breaking updates into a single PR to reduce CI noise,
-    # while leaving major version bumps as individual PRs for closer review.
     groups:
       go-minor-and-patch:
         patterns:
@@ -25,13 +16,32 @@ updates:
         update-types:
           - "minor"
           - "patch"
-
-    # Cap concurrent open version-update PRs (default is 5; increase if you have many major bumps)
     open-pull-requests-limit: 10
-
-    # Optional: Standardized labels and commit prefixes
     labels:
       - "dependencies"
       - "go"
     commit-message:
-      prefix: "chore(deps)"
+      prefix: "ifx(deps)"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Detroit"
+    cooldown:
+      default-days: 3
+    groups:
+      actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "github-actions"
+    commit-message:
+      prefix: "ci(deps)"
