@@ -157,7 +157,9 @@ apps:
 	}
 
 	// Step 2: Status (offline)
-	statusCmd := StatusCmd{}
+	statusCmd := StatusCmd{
+		All: true,
+	}
 	outBuf.Reset()
 	if err := statusCmd.Run(globals); err != nil {
 		t.Fatalf("Status failed: %v", err)
@@ -276,7 +278,9 @@ func TestImportStew_Integration(t *testing.T) {
 
 	// Verify status command works offline with imported state
 	outBuf.Reset()
-	statusCmd := StatusCmd{}
+	statusCmd := StatusCmd{
+		All: true,
+	}
 	err = statusCmd.Run(globals)
 	if err != nil {
 		t.Fatalf("StatusCmd failed on imported config: %v", err)
