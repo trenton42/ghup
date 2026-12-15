@@ -209,8 +209,9 @@ func (r *RefreshCmd) Run(g *Globals) error {
 
 // StatusCmd
 type StatusCmd struct {
-	Format string   `short:"f" default:"table" enum:"table,json" optional:"" help:"Format. json or table"`
+	Format string   `short:"f" default:"table" enum:"table,json" optional:"" help:"Output format. json or table"`
 	Names  []string `arg:"" optional:"" help:"Optional app names to display"`
+	All    bool     `short:"a" default:"false" optional:"" help:"Show all binaries, including those without updates."`
 }
 
 func (s *StatusCmd) Run(g *Globals) error {
@@ -296,6 +297,11 @@ func (s *StatusCmd) Run(g *Globals) error {
 			availTag = "-"
 			rawStatus = "unknown (run 'ghup refresh')"
 			statusText = g.UI.Dim(rawStatus)
+		}
+
+		if !s.All && statusCode == 1 {
+			// Don't output anything for apps with no update unless the all flag is used.
+			continue
 		}
 
 		rows = append(rows, statusRow{
