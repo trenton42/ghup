@@ -302,7 +302,7 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
 ```ini
 [Unit]
 Description=Check for GitHub binary updates daily
-Documentation=https://github.com/yourusername/ghup
+Documentation=https://github.com/trenton42/ghup
 
 [Timer]
 OnCalendar=daily
@@ -335,6 +335,6 @@ systemctl --user list-timers ghup.timer
 apps:
   - name: ghup
     repo: trenton42/ghup
-    asset_pattern: '^ghup-linux-{arch}$'
+    asset_pattern: '^ghup_{version}_{os}_{arch}{ext}$'
     install_as: ghup
 ```
