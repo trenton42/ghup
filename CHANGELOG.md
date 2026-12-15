@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.1](https://github.com/trenton42/ghup/compare/v1.1.0...v1.1.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* Add --all flag to status ([#8](https://github.com/trenton42/ghup/issues/8)) ([5ed0c3f](https://github.com/trenton42/ghup/commit/5ed0c3fd9c9fdf65a3e359fe67bb5afa55c3e873))
+* Tests failing without --all=true ([#10](https://github.com/trenton42/ghup/issues/10)) ([b404e97](https://github.com/trenton42/ghup/commit/b404e97d7426b2389d4c4a2b741f46bd47691fcc))
+
 ## [1.1.0](https://github.com/trenton42/ghup/compare/v1.0.0...v1.1.0) (2026-12-15)
 
 
