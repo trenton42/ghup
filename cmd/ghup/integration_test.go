@@ -242,6 +242,7 @@ func TestImportStew_Integration(t *testing.T) {
 	}
 
 	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
 	cfgFile := filepath.Join(tmpDir, "config.yaml")
 
 	var outBuf bytes.Buffer
