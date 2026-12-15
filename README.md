@@ -285,7 +285,7 @@ To automatically check for updates in the background, you can set up a user-leve
 ```ini
 [Unit]
 Description=ghup background release refresh
-Documentation=https://github.com/yourusername/ghup
+Documentation=https://github.com/trenton42/ghup
 
 [Service]
 Type=oneshot
