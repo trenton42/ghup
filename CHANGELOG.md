@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/trenton42/ghup/compare/v1.1.1...v1.2.0) (2026-12-15)
+
+
+### Features
+
+* Add version and ext patterns ([#11](https://github.com/trenton42/ghup/issues/11)) ([6727e8e](https://github.com/trenton42/ghup/commit/6727e8ef2831d17cba0bb80aa1f659126c559053))
+
 ## [1.1.1](https://github.com/trenton42/ghup/compare/v1.1.0...v1.1.1) (2026-12-15)
 
 
