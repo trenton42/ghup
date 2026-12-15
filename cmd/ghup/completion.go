@@ -122,7 +122,7 @@ func buildCompletionModel(app *kong.Application) completionModel {
 			Flags:   collectFlags(child.Flags),
 		}
 		for _, pos := range child.Positional {
-			if pos.Name == "names" {
+			if pos.Name == "names" || pos.Name == "name" {
 				spec.CompleteApps = true
 			} else if enums := pos.EnumSlice(); len(enums) > 0 {
 				spec.PositionalEnums = enums

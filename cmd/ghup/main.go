@@ -47,6 +47,8 @@ type CLI struct {
 	Status     StatusCmd     `cmd:"" aliases:"list" help:"Show installed and available versions offline"`
 	Upgrade    UpgradeCmd    `cmd:"" help:"Install cached updates (Stage 2)"`
 	Update     UpdateCmd     `cmd:"" help:"Refresh and upgrade in one step"`
+	Revert     RevertCmd     `cmd:"" help:"Revert an app to a previously cached version"`
+	GC         GCCmd         `cmd:"" help:"Remove old cached app versions"`
 	Match      MatchCmd      `cmd:"" help:"Inspect release assets for a repo and test regex patterns"`
 	Add        AddCmd        `cmd:"" help:"Add a new repository to the configuration"`
 	ImportStew ImportStewCmd `cmd:"" name:"import-stew" help:"Import installed repositories from stew into ghup config"`
@@ -567,6 +569,151 @@ func (u *UpdateCmd) Run(g *Globals) error {
 		Force:  u.Force,
 	}
 	return upCmd.Run(g)
+}
+
+// RevertCmd switches an app's symlink to a previously cached version on disk.
+type RevertCmd struct {
+	Name    string `arg:"" help:"App name to revert"`
+	Version string `arg:"" optional:"" help:"Specific cached version tag to revert to (default: most recent previous version)"`
+	List    bool   `short:"l" help:"List locally cached versions for the app"`
+	DryRun  bool   `help:"Print revert actions without modifying symlinks or running hooks"`
+}
+
+func (r *RevertCmd) Run(g *Globals) error {
+	ctx := context.Background()
+	cfg, _, err := resolveConfig(g.Config)
+	if err != nil {
+		return err
+	}
+
+	app := cfg.FindApp(r.Name)
+	if app == nil {
+		return fmt.Errorf("app %q not found in config", r.Name)
+	}
+
+	statePath := config.ExpandPath(cfg.Defaults.StateFile)
+
+	if r.List {
+		st, err := state.Load(statePath)
+		if err != nil {
+			return err
+		}
+		versions, err := install.ListLocalVersions(cfg.Defaults, app, st)
+		if err != nil {
+			return err
+		}
+		if len(versions) == 0 {
+			fmt.Fprintf(g.UI.Out, "No cached versions found for %s\n", app.Name)
+			return nil
+		}
+		for _, v := range versions {
+			marker := "  "
+			if v.Active {
+				marker = g.UI.Green("* ")
+			}
+			fmt.Fprintf(g.UI.Out, "%s%s\t(%s)\n", marker, v.Tag, v.InstalledAt.Local().Format("2006-01-02 15:04:05"))
+		}
+		return nil
+	}
+
+	lock, err := state.AcquireLock(statePath)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+
+	return install.ExecuteRevert(ctx, install.RevertOptions{
+		App:      app,
+		Defaults: cfg.Defaults,
+		State:    st,
+		Version:  r.Version,
+		DryRun:   r.DryRun,
+		Out:      g.UI.Out,
+	})
+}
+
+// GCCmd garbage collects old cached app versions from the versions directory.
+type GCCmd struct {
+	Names  []string `arg:"" optional:"" help:"Optional app names to garbage collect"`
+	Keep   int      `short:"k" default:"-1" help:"Override number of versions to keep per app (must be >= 1)"`
+	DryRun bool     `help:"Print versions that would be removed without deleting them"`
+}
+
+func (c *GCCmd) Run(g *Globals) error {
+	if c.Keep == 0 || c.Keep < -1 {
+		return errors.New("--keep must be >= 1")
+	}
+
+	cfg, _, err := resolveConfig(g.Config)
+	if err != nil {
+		return err
+	}
+
+	apps, err := filterApps(cfg, c.Names)
+	if err != nil {
+		return err
+	}
+
+	statePath := config.ExpandPath(cfg.Defaults.StateFile)
+	lock, err := state.AcquireLock(statePath)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	st, err := state.Load(statePath)
+	if err != nil {
+		return err
+	}
+
+	totalRemoved := 0
+	for i := range apps {
+		app := &apps[i]
+		keep := app.EffectiveKeepVersions(cfg.Defaults)
+		if c.Keep > 0 {
+			keep = c.Keep
+		}
+		if keep <= 0 {
+			continue
+		}
+		removed, err := install.PruneAppVersions(cfg.Defaults, app, st, keep, c.DryRun, g.UI.Out)
+		if err != nil {
+			return err
+		}
+		if !c.DryRun {
+			for _, tag := range removed {
+				fmt.Fprintf(g.UI.Out, "Removed %s %s\n", app.Name, tag)
+			}
+		}
+		totalRemoved += len(removed)
+	}
+
+	if len(c.Names) == 0 {
+		orphans, err := install.PruneOrphanedApps(cfg, st, c.DryRun, g.UI.Out)
+		if err != nil {
+			return err
+		}
+		if !c.DryRun {
+			for _, name := range orphans {
+				fmt.Fprintf(g.UI.Out, "Removed orphaned app cache %s\n", name)
+			}
+		}
+		totalRemoved += len(orphans)
+	}
+
+	if !c.DryRun && totalRemoved > 0 {
+		if err := st.Save(); err != nil {
+			return fmt.Errorf("failed to save state after garbage collection: %w", err)
+		}
+	}
+
+	fmt.Fprintf(g.UI.Out, "Garbage collection complete: %d removed\n", totalRemoved)
+	return nil
 }
 
 // MatchCmd

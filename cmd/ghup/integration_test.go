@@ -532,3 +532,105 @@ apps:
 		t.Errorf("expected clean summary only, got %q", out)
 	}
 }
+
+func TestRevertAndGC_Integration(t *testing.T) {
+	tmpDir := t.TempDir()
+	configFile := filepath.Join(tmpDir, "config.yaml")
+	stateFile := filepath.Join(tmpDir, "state.json")
+	installDir := filepath.Join(tmpDir, "bin")
+	versionsDir := filepath.Join(tmpDir, "versions")
+
+	configContent := fmt.Sprintf(`
+defaults:
+  install_dir: %s
+  state_file: %s
+  versions_dir: %s
+  keep_versions: 3
+apps:
+  - name: myapp
+    repo: org/myapp
+    asset_pattern: "myapp-linux"
+`, installDir, stateFile, versionsDir)
+
+	if err := os.WriteFile(configFile, []byte(configContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(installDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create two cached versions on disk
+	for _, tag := range []string{"v1.0.0", "v1.1.0"} {
+		verDir := filepath.Join(versionsDir, "myapp", tag)
+		if err := os.MkdirAll(verDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(verDir, "myapp"), []byte(tag), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	binLink := filepath.Join(installDir, "myapp")
+	if err := os.Symlink(filepath.Join(versionsDir, "myapp", "v1.1.0", "myapp"), binLink); err != nil {
+		t.Fatal(err)
+	}
+
+	st := state.NewState(stateFile)
+	st.SetInstalled("myapp", state.InstalledInfo{
+		Tag:           "v1.0.0",
+		AssetName:     "myapp-linux",
+		InstalledPath: binLink,
+	})
+	st.SetInstalled("myapp", state.InstalledInfo{
+		Tag:           "v1.1.0",
+		AssetName:     "myapp-linux",
+		InstalledPath: binLink,
+	})
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	globals := &Globals{
+		Config:  configFile,
+		NoColor: true,
+		UI: &UI{
+			NoColor: true,
+			Out:     &outBuf,
+			Err:     &errBuf,
+		},
+	}
+
+	// List cached versions
+	if err := (&RevertCmd{Name: "myapp", List: true}).Run(globals); err != nil {
+		t.Fatalf("RevertCmd --list failed: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "v1.0.0") || !strings.Contains(outBuf.String(), "* v1.1.0") {
+		t.Errorf("unexpected --list output:\n%s", outBuf.String())
+	}
+
+	// Revert to v1.0.0
+	outBuf.Reset()
+	if err := (&RevertCmd{Name: "myapp", Version: "v1.0.0"}).Run(globals); err != nil {
+		t.Fatalf("RevertCmd failed: %v", err)
+	}
+	dest, err := os.Readlink(binLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dest != filepath.Join(versionsDir, "myapp", "v1.0.0", "myapp") {
+		t.Errorf("symlink = %q, want v1.0.0", dest)
+	}
+
+	// GC with --keep 1 removes v1.1.0 and keeps active v1.0.0
+	outBuf.Reset()
+	if err := (&GCCmd{Keep: 1}).Run(globals); err != nil {
+		t.Fatalf("GCCmd failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(versionsDir, "myapp", "v1.1.0")); !os.IsNotExist(err) {
+		t.Errorf("expected v1.1.0 to be removed by GC")
+	}
+	if _, err := os.Stat(filepath.Join(versionsDir, "myapp", "v1.0.0")); err != nil {
+		t.Errorf("expected active v1.0.0 to be preserved by GC: %v", err)
+	}
+}
