@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0](https://github.com/trenton42/ghup/compare/v1.2.0...v1.3.0) (2026-12-15)
+
+
+### Features
+
+* store versioned binaries with symlinks, revert, and gc ([#15](https://github.com/trenton42/ghup/issues/15)) ([89c975e](https://github.com/trenton42/ghup/commit/89c975eebf6ab59098607a52549cf9c5cd606af2))
+
+
+### Bug Fixes
+
+* **tests:** Don't break your state when running tests locally. ([#13](https://github.com/trenton42/ghup/issues/13)) ([36788b9](https://github.com/trenton42/ghup/commit/36788b9c0687b3591194a1c5e7bcc9b6f5f9f960))
+
 ## [1.2.0](https://github.com/trenton42/ghup/compare/v1.1.1...v1.2.0) (2026-12-15)
 
 
