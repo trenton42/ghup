@@ -150,7 +150,7 @@ func ExpandPath(p string) string {
 	return filepath.Clean(expanded)
 }
 
-// ExpandPattern expands {os} and {arch} in an asset regex pattern according to target GOOS and GOARCH.
+// ExpandPattern expands {os} and {arch} and {version} in an asset regex pattern according to target GOOS and GOARCH.
 func ExpandPattern(pattern, targetOS, targetArch string) string {
 	if targetOS == "" {
 		targetOS = runtime.GOOS
@@ -183,6 +183,8 @@ func ExpandPattern(pattern, targetOS, targetArch string) string {
 
 	res := strings.ReplaceAll(pattern, "{os}", osExpansion)
 	res = strings.ReplaceAll(res, "{arch}", archExpansion)
+	res = strings.ReplaceAll(res, "{version}", "(?:[0-9]+\\.[0-9]+\\.[0-9]+)")
+	res = strings.ReplaceAll(res, "{ext}", "(?:\\.tar\\.gz|\\.tgz|\\.zip|\\.tar\\.bz2|\\.gz)")
 	return res
 }
 

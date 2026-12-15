@@ -177,7 +177,7 @@ defaults:
 apps:
   - name: sops                       # Unique app identifier (used on CLI)
     repo: getsops/sops               # GitHub repository (owner/repo)
-    asset_pattern: 'sops-v.*\.linux\.{arch}$' # Go regex matching release asset (required)
+    asset_pattern: '^sops-v{version}\.{os}\.{arch}$' # Go regex matching release asset (required)
     install_as: sops                 # Installed binary name (default: app name)
     binary_name: sops                # Name of binary inside archive if asset is tar.gz/zip (default: install_as)
     install_dir: ~/.local/bin        # Optional per-app override
@@ -197,9 +197,12 @@ apps:
 
 The `asset_pattern` regex supports platform placeholders that expand according to the host architecture:
 - `{os}`: Expands to `(?:linux)`.
-- `{arch}`: Expands to `(?:amd64|x86_64)` on 64-bit x86 systems, and `(?:arm64|aarch64)` on 64-bit ARM systems.
+- `{arch}`: Expands to `(?:amd64|x86_64)` on 64-bit x86 systems, and `(?:arm64|aarch64)` on 64-bit ARM systems.  
+- `{version}`: Expands to `(?:[0-9]+\.[0-9]+\.[0-9]+)`.
+- `{ext}`: Expands to `(?:\.tar\.gz|\.tgz|\.zip|\.tar\.bz2|\.gz)`.
 
 For example, `tool-{os}-{arch}$` allows one portable config entry to match `tool-linux-amd64` on x86_64 machines and `tool-linux-arm64` on ARM machines.
+The matching rule for `ghup` itself is `^ghup_{version}_{os}_{arch}{ext}$`
 
 ---
 
