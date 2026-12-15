@@ -34,8 +34,9 @@ type AvailableInfo struct {
 }
 
 type AppState struct {
-	Installed *InstalledInfo `json:"installed,omitempty"`
-	Available *AvailableInfo `json:"available,omitempty"`
+	Installed *InstalledInfo           `json:"installed,omitempty"`
+	Available *AvailableInfo           `json:"available,omitempty"`
+	Versions  map[string]InstalledInfo `json:"versions,omitempty"`
 }
 
 type State struct {
@@ -149,9 +150,26 @@ func (s *State) SetAvailable(name string, info AvailableInfo) {
 func (s *State) SetInstalled(name string, info InstalledInfo) {
 	app := s.Apps[name]
 	app.Installed = &info
+	if app.Versions == nil {
+		app.Versions = make(map[string]InstalledInfo)
+	}
+	app.Versions[info.Tag] = info
 	if app.Available != nil && app.Available.Tag == info.Tag {
 		// Keep metadata if tag matches, but error is cleared
 		app.Available.Error = ""
+	}
+	s.Apps[name] = app
+}
+
+// RemoveVersion removes a garbage-collected version entry from an app's cached version history.
+func (s *State) RemoveVersion(name, tag string) {
+	app, ok := s.Apps[name]
+	if !ok || app.Versions == nil {
+		return
+	}
+	delete(app.Versions, tag)
+	if len(app.Versions) == 0 {
+		app.Versions = nil
 	}
 	s.Apps[name] = app
 }

@@ -3,11 +3,12 @@
 # Override with --config / -c or GHUP_CONFIG environment variable.
 
 defaults:
-  install_dir: ~/.local/bin          # Where binaries land (must be user-writable, default: ~/.local/bin)
+  install_dir: ~/.local/bin          # Where symlinks land (must be user-writable, default: ~/.local/bin)
   state_file: ~/.local/state/ghup/state.json # State & update cache file (default: ~/.local/state/ghup/state.json)
+  versions_dir: ~/.local/state/ghup/versions # Versioned binary store (default: "versions" next to state_file)
   token_env: GITHUB_TOKEN            # Environment variable containing GitHub token for higher rate limits (default: GITHUB_TOKEN)
   prereleases: false                 # Include prereleases by default (default: false)
-  keep_backup: true                  # Keep previous binary as <name>.bak upon upgrade (default: true)
+  keep_versions: 3                   # Number of cached versions to retain per app (default: 3, 0 disables auto-GC)
 
 apps:
   # Minimal example: raw Linux binary
@@ -33,7 +34,7 @@ apps:
       - echo "Successfully installed $GHUP_NAME $GHUP_NEW_VERSION to $GHUP_BINARY_PATH"
       # e.g.: systemctl --user start myservice
     hook_timeout: 60s                # Timeout for each hook command (default: 60s)
-    rollback_on_post_failure: true   # If post_update fails, restore the .bak binary (default: false)
+    rollback_on_post_failure: true   # If post_update fails, restore the previous version symlink (default: false)
 
   # Self-updating ghup configuration
   - name: ghup

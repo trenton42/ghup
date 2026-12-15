@@ -5,7 +5,7 @@
 Targeted specifically for desktop and server Linux, including immutable and image-based systems (Fedora Silverblue, Kinoite, Bazzite, Fedora Atomic):
 - **Raw binaries & Archive extraction:** Supports raw executable assets as well as archives (`.tar.gz`, `.tgz`, `.zip`, `.tar.bz2`, `.gz`) containing an executable binary. Extracts the target binary without leaving leftover extraction clutter. Does not manage system packages (`.rpm`, `.deb`, Flatpak, AppImage).
 - **Non-root & Atomic:** Installs into user-writable directories (defaulting to `~/.local/bin`). Does not touch `/usr` or invoke package managers or `sudo`.
-- **Atomic updates & rollback:** Downloads directly into the target directory to preserve SELinux context and ensure filesystem-atomic replacement via `rename()`. Supports backup (`.bak`) and automatic rollback if post-update hooks fail.
+- **Atomic updates & versioned symlinks:** Stores each binary in a versioned directory (`~/.local/state/ghup/versions/<app>/<tag>/`) and atomically swaps a symlink in `install_dir` via `rename()`. Supports instant offline `revert`, configurable version garbage collection (`gc`), and automatic rollback if post-update hooks fail.
 - **Two-stage workflow:** Fast, offline-first workflow separating update checking (`ghup refresh` with ETag caching) from installation (`ghup upgrade`).
 - **Stew Migration:** Seamless one-step import of existing repositories from `stew` via `ghup import-stew`.
 
@@ -39,7 +39,7 @@ cp ghup ~/.local/bin/
 defaults:
   install_dir: ~/.local/bin
   token_env: GITHUB_TOKEN
-  keep_backup: true
+  keep_versions: 3
 
 apps:
   - name: yq
@@ -115,6 +115,18 @@ Commands:
       --dry-run          Print upgrade actions without modifying files
       --force            Reinstall even if already at the latest version
 
+  revert <name> [<version>] [flags]
+    Switch an app's symlink back to a previously cached version on disk (offline)
+    Flags:
+      -l, --list         List locally cached versions for the app
+      --dry-run          Print revert actions without modifying symlinks or running hooks
+
+  gc [<names> ...] [flags]
+    Remove old cached app versions beyond keep_versions (always preserves active versions)
+    Flags:
+      -k, --keep=N       Override number of versions to keep per app (must be >= 1)
+      --dry-run          Print versions that would be removed without deleting them
+
   match <owner/repo> [--pattern REGEX]
     Inspect release assets for a repository and test asset_pattern regexes
 
@@ -165,14 +177,17 @@ defaults:
   # State file storing installed versions and available update cache.
   state_file: ~/.local/state/ghup/state.json # default: ~/.local/state/ghup/state.json
 
+  # Directory where versioned binaries are stored (default: "versions" next to state_file).
+  versions_dir: ~/.local/state/ghup/versions
+
   # Environment variable holding your GitHub Personal Access Token (for higher API rate limits).
   token_env: GITHUB_TOKEN            # default: GITHUB_TOKEN
 
   # Whether to include prereleases by default.
   prereleases: false                 # default: false
 
-  # Keep previous binary as <name>.bak upon replacement.
-  keep_backup: true                  # default: true
+  # Number of cached versions to retain per app (0 disables automatic GC after upgrades).
+  keep_versions: 3                   # default: 3
 
 apps:
   - name: sops                       # Unique app identifier (used on CLI)

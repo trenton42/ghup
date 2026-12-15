@@ -47,18 +47,42 @@ func (d Duration) MarshalYAML() (any, error) {
 }
 
 type Defaults struct {
-	InstallDir  string `yaml:"install_dir,omitempty"`
-	StateFile   string `yaml:"state_file,omitempty"`
-	TokenEnv    string `yaml:"token_env,omitempty"`
-	Prereleases bool   `yaml:"prereleases,omitempty"`
-	KeepBackup  *bool  `yaml:"keep_backup,omitempty"`
+	InstallDir   string `yaml:"install_dir,omitempty"`
+	StateFile    string `yaml:"state_file,omitempty"`
+	VersionsDir  string `yaml:"versions_dir,omitempty"`
+	TokenEnv     string `yaml:"token_env,omitempty"`
+	Prereleases  bool   `yaml:"prereleases,omitempty"`
+	KeepBackup   *bool  `yaml:"keep_backup,omitempty"`
+	KeepVersions *int   `yaml:"keep_versions,omitempty"`
 }
+
+const DefaultKeepVersions = 3
 
 func (d Defaults) IsKeepBackup() bool {
 	if d.KeepBackup == nil {
 		return true
 	}
 	return *d.KeepBackup
+}
+
+// EffectiveVersionsDir returns the directory where versioned binaries are stored.
+// Defaults to a "versions" subdirectory next to StateFile.
+func (d Defaults) EffectiveVersionsDir() string {
+	if d.VersionsDir != "" {
+		return ExpandPath(d.VersionsDir)
+	}
+	if d.StateFile != "" {
+		return filepath.Join(filepath.Dir(ExpandPath(d.StateFile)), "versions")
+	}
+	return ExpandPath("~/.local/state/ghup/versions")
+}
+
+// EffectiveKeepVersions returns the number of versions to retain per app (0 disables automatic GC).
+func (d Defaults) EffectiveKeepVersions() int {
+	if d.KeepVersions == nil {
+		return DefaultKeepVersions
+	}
+	return *d.KeepVersions
 }
 
 type AppConfig struct {
@@ -76,6 +100,7 @@ type AppConfig struct {
 	PostUpdate            []string `yaml:"post_update,omitempty"`
 	HookTimeout           Duration `yaml:"hook_timeout,omitempty"`
 	RollbackOnPostFailure bool     `yaml:"rollback_on_post_failure,omitempty"`
+	KeepVersions          *int     `yaml:"keep_versions,omitempty"`
 }
 
 func (a AppConfig) EffectiveInstallAs() string {
@@ -115,6 +140,14 @@ func (a AppConfig) EffectivePrereleases(defaults Defaults) bool {
 
 func (a AppConfig) EffectiveHookTimeout() time.Duration {
 	return a.HookTimeout.Duration()
+}
+
+// EffectiveKeepVersions returns the number of versions to retain for this app.
+func (a AppConfig) EffectiveKeepVersions(defaults Defaults) int {
+	if a.KeepVersions != nil {
+		return *a.KeepVersions
+	}
+	return defaults.EffectiveKeepVersions()
 }
 
 // ConfigHash generates a SHA256 hash of the configuration fields that affect asset matching.
@@ -278,6 +311,9 @@ func LoadFile(path string) (*Config, error) {
 
 // Validate checks configuration semantics: duplicate apps, valid repo names, valid regexes.
 func (c *Config) Validate() error {
+	if c.Defaults.KeepVersions != nil && *c.Defaults.KeepVersions < 0 {
+		return fmt.Errorf("defaults.keep_versions must be >= 0, got %d", *c.Defaults.KeepVersions)
+	}
 	seenNames := make(map[string]bool)
 
 	for i, app := range c.Apps {
@@ -309,6 +345,10 @@ func (c *Config) Validate() error {
 			if _, err := regexp.Compile(app.ChecksumPattern); err != nil {
 				return fmt.Errorf("app %q has invalid checksum_pattern regex %q: %w", app.Name, app.ChecksumPattern, err)
 			}
+		}
+
+		if app.KeepVersions != nil && *app.KeepVersions < 0 {
+			return fmt.Errorf("app %q has invalid keep_versions %d (must be >= 0)", app.Name, *app.KeepVersions)
 		}
 	}
 
