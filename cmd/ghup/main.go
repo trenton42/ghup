@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -208,7 +209,8 @@ func (r *RefreshCmd) Run(g *Globals) error {
 
 // StatusCmd
 type StatusCmd struct {
-	Names []string `arg:"" optional:"" help:"Optional app names to display"`
+	Format string   `short:"f" default:"table" enum:"table,json" optional:"" help:"Format. json or table"`
+	Names  []string `arg:"" optional:"" help:"Optional app names to display"`
 }
 
 func (s *StatusCmd) Run(g *Globals) error {
@@ -232,12 +234,20 @@ func (s *StatusCmd) Run(g *Globals) error {
 	st.InvalidateStale(cfg)
 
 	type statusRow struct {
-		name       string
-		repo       string
-		instTag    string
-		availTag   string
-		rawStatus  string
+		Name       string
+		Repo       string
+		InstTag    string `json:"InstalledVersion"`
+		AvailTag   string `json:"AvailableVersion"`
+		RawStatus  string `json:"Status"`
 		statusText string
+		StatusCode int
+	}
+
+	type statusSummary struct {
+		InstalledCount    int
+		UpgradeableCount  int
+		NotInstalledCount int
+		Applications      []statusRow
 	}
 
 	rows := make([]statusRow, 0, len(apps))
@@ -246,6 +256,7 @@ func (s *StatusCmd) Run(g *Globals) error {
 	for _, app := range apps {
 		appState := st.Apps[app.Name]
 		var instTag, availTag, rawStatus, statusText string
+		var statusCode int
 
 		if appState.Installed != nil {
 			instTag = appState.Installed.Tag
@@ -266,15 +277,19 @@ func (s *StatusCmd) Run(g *Globals) error {
 				statusText = g.UI.Red(rawStatus)
 			} else {
 				availTag = appState.Available.Tag
-				if instTag == "-" {
+				switch instTag {
+				case "-":
 					rawStatus = "not installed"
 					statusText = g.UI.Cyan(rawStatus)
-				} else if instTag == availTag {
+					statusCode = 0
+				case availTag:
 					rawStatus = "up to date"
 					statusText = g.UI.Green(rawStatus)
-				} else {
+					statusCode = 1
+				default:
 					rawStatus = fmt.Sprintf("update available (%s -> %s)", instTag, availTag)
 					statusText = g.UI.Yellow(rawStatus)
+					statusCode = 2
 				}
 			}
 		} else {
@@ -284,13 +299,36 @@ func (s *StatusCmd) Run(g *Globals) error {
 		}
 
 		rows = append(rows, statusRow{
-			name:       app.Name,
-			repo:       app.Repo,
-			instTag:    instTag,
-			availTag:   availTag,
-			rawStatus:  rawStatus,
+			Name:       app.Name,
+			Repo:       app.Repo,
+			InstTag:    instTag,
+			AvailTag:   availTag,
+			RawStatus:  rawStatus,
 			statusText: statusText,
+			StatusCode: statusCode,
 		})
+	}
+
+	if s.Format == "json" {
+		var status statusSummary
+		status.Applications = rows
+		for _, r := range rows {
+			switch r.StatusCode {
+			case 0:
+				status.NotInstalledCount++
+			case 1:
+				status.InstalledCount++
+			case 2:
+				status.UpgradeableCount++
+			}
+		}
+		d, err := json.Marshal(status)
+		if err != nil {
+			fmt.Printf("Error outputting json: %s\n", err)
+			os.Exit(2)
+		}
+		fmt.Printf("%s\n", string(d))
+		os.Exit(0)
 	}
 
 	wName := len("NAME")
@@ -300,20 +338,20 @@ func (s *StatusCmd) Run(g *Globals) error {
 	wStatus := len("STATUS")
 
 	for _, r := range rows {
-		if len(r.name) > wName {
-			wName = len(r.name)
+		if len(r.Name) > wName {
+			wName = len(r.Name)
 		}
-		if len(r.repo) > wRepo {
-			wRepo = len(r.repo)
+		if len(r.Repo) > wRepo {
+			wRepo = len(r.Repo)
 		}
-		if len(r.instTag) > wInst {
-			wInst = len(r.instTag)
+		if len(r.InstTag) > wInst {
+			wInst = len(r.InstTag)
 		}
-		if len(r.availTag) > wAvail {
-			wAvail = len(r.availTag)
+		if len(r.AvailTag) > wAvail {
+			wAvail = len(r.AvailTag)
 		}
-		if len(r.rawStatus) > wStatus {
-			wStatus = len(r.rawStatus)
+		if len(r.RawStatus) > wStatus {
+			wStatus = len(r.RawStatus)
 		}
 	}
 
@@ -331,12 +369,12 @@ func (s *StatusCmd) Run(g *Globals) error {
 
 	for i, r := range rows {
 		linePrefix := fmt.Sprintf("%-*s  %-*s  %-*s  %-*s  ",
-			wName, r.name,
-			wRepo, r.repo,
-			wInst, r.instTag,
-			wAvail, r.availTag,
+			wName, r.Name,
+			wRepo, r.Repo,
+			wInst, r.InstTag,
+			wAvail, r.AvailTag,
 		)
-		pad := strings.Repeat(" ", wStatus-len(r.rawStatus))
+		pad := strings.Repeat(" ", wStatus-len(r.RawStatus))
 		if i%2 == 1 && !g.UI.NoColor {
 			line := linePrefix + r.statusText + pad
 			fmt.Fprintln(g.UI.Out, g.UI.Zebra(line))
@@ -582,11 +620,12 @@ func (m *MatchCmd) Run(g *Globals) error {
 
 	if m.Pattern != "" {
 		fmt.Fprintf(g.UI.Out, "\nPattern matched %d asset(s).\n", matchCount)
-		if matchCount == 1 {
+		switch matchCount {
+		case 1:
 			fmt.Fprintln(g.UI.Out, g.UI.Green("✓ Exactly 1 asset matched. Ready for config!"))
-		} else if matchCount == 0 {
+		case 0:
 			fmt.Fprintln(g.UI.Out, g.UI.Red("✗ 0 assets matched. Tighten or fix pattern."))
-		} else {
+		default:
 			fmt.Fprintln(g.UI.Out, g.UI.Yellow("✗ Multiple assets matched. Specify a more specific regex."))
 		}
 	}
